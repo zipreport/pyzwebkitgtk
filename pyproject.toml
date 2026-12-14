@@ -10,10 +10,28 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "LGPL-2.1-or-later" }
 authors = [{ name = "Joao Pinheiro", email = "jpinheiro@blackshield.pt" }]
+keywords = ["webkitgtk", "zwebkitgtk", "paged-media", "css", "pdf", "printing", "footnotes"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Lesser General Public License v2 or later (LGPLv2+)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Printing",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = []
 
-[project.optional-dependencies]
-test = []
+[project.urls]
+Homepage = "https://github.com/zipreport/pyzwebkitgtk"
+Repository = "https://github.com/zipreport/pyzwebkitgtk"
+Issues = "https://github.com/zipreport/pyzwebkitgtk/issues"
+"ZWebKitGTK library" = "https://github.com/zipreport/zwebkitgtk"
+"Reference consumer" = "https://github.com/zipreport/webprint"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

@@ -1,0 +1,3 @@
+include LICENSE README.md pyproject.toml
+recursive-include scripts *.sh
+recursive-include tests *.py

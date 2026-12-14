@@ -58,10 +58,22 @@ mount this repository at `/pyzwebkitgtk` and set `PYZWEBKITGTK_SRC`.
 
 ## Install / test
 
+The package is published as a standard sdist/wheel on GitHub releases (and is
+prepared for PyPI publishing via `.github/workflows/publish.yml`):
+
 ```sh
+# from a release wheel (repo: authenticate with gh/git credentials)
+pip install pyzwebkitgtk-0.1.0-py3-none-any.whl
+# or editable from a checkout
 pip install -e .
 python -m unittest discover -s tests -v
+# build distributions locally
+python -m build && python -m twine check dist/*
 ```
+
+PyPI package name: **`pyzwebkitgtk`**. System-level dependencies (PyGObject with
+GTK 4, and the ZWebKitGTK 6.0 library/typelib/helpers) still need to be present
+on the machine/container; they are not pulled in as pip wheels.
 
 `pyzwebkitgtk` keeps the engine import lazy, so pure helpers (`target_counter`)
 and packaging tests work without a GTK/WebKit runtime.
