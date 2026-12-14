@@ -58,11 +58,12 @@ mount this repository at `/pyzwebkitgtk` and set `PYZWEBKITGTK_SRC`.
 
 ## Install / test
 
-The package is published as a standard sdist/wheel on GitHub releases (and is
-prepared for PyPI publishing via `.github/workflows/publish.yml`):
+The package is published as a standard sdist/wheel on GitHub releases and is
+prepared for PyPI publishing via `.github/workflows/publish.yml` (package name
+**`pyzwebkitgtk`**):
 
 ```sh
-# from a release wheel (repo: authenticate with gh/git credentials)
+# from a release wheel
 pip install pyzwebkitgtk-0.1.0-py3-none-any.whl
 # or editable from a checkout
 pip install -e .
@@ -81,7 +82,11 @@ and packaging tests work without a GTK/WebKit runtime.
 ## License
 
 LGPL-2.1-or-later (same as the WebPrint engine); see `LICENSE`. The vendored
-Paged.js asset is MIT-licensed (license header preserved in the file).
-ZWebKitGTK itself is LGPL-2.1-or-later / BSD-2-Clause; see the
-`zipreport/zwebkitgtk` repository for the library notices and corresponding
-source.
+Paged.js asset is MIT-licensed, Copyright (c) 2018 Adam Hyde; the full notice is
+in `src/pyzwebkitgtk/vendor/LICENSE.pagedjs.txt` and shipped in the wheel, and
+summarized in `THIRD_PARTY_NOTICES.md`. ZWebKitGTK itself is LGPL-2.1-or-later /
+BSD-2-Clause; see `zipreport/zwebkitgtk` for the library notices and
+corresponding source.
+
+For CSS Paged Media features/gaps see `zipreport/zwebkitgtk`'s
+[`PAGED_MEDIA.md`](https://github.com/zipreport/zwebkitgtk/blob/master/PAGED_MEDIA.md).

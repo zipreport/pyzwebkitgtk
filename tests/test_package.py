@@ -27,6 +27,10 @@ class PackageTests(unittest.TestCase):
         data = asset.read_bytes()
         self.assertGreater(len(data), 100_000)
         self.assertIn(b"Paged.js", data[:200])
+        lic = importlib.resources.files("pyzwebkitgtk") / "vendor" / "LICENSE.pagedjs.txt"
+        text = lic.read_text(encoding="utf-8")
+        self.assertIn("MIT License", text)
+        self.assertIn("Adam Hyde", text)
 
 
 if __name__ == "__main__":
