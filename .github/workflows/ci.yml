@@ -1,0 +1,20 @@
+name: ci
+
+# Opt-in, matching the sibling repositories: no push/PR triggers.
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python
+        run: python -m compileall -q src tests
+      - name: Shell syntax
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyzwebkitgtk"
+version = "0.1.0"
+description = "Python bindings for ZWebKitGTK (headless WebKitGTK 6.0 HTML/CSS -> PDF engine)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "LGPL-2.1-or-later" }
+authors = [{ name = "Joao Pinheiro", email = "jpinheiro@blackshield.pt" }]
+dependencies = []
+
+[project.optional-dependencies]
+test = []
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pyzwebkitgtk = ["vendor/*.js"]
