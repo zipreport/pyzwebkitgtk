@@ -4,6 +4,7 @@ Run inside the fork's container under a display, e.g. scripts/test-container.sh.
 """
 import functools
 import http.server
+import io
 import os
 import tempfile
 import threading
@@ -243,6 +244,76 @@ class RenderTests(unittest.TestCase):
         with Renderer(Policy(max_pages=2)) as r, self.assertRaises(RenderError):
             r.render_url(f"{SERVER.origin}/toc.html", self.out)
         self.assertFalse(os.path.exists(self.out))
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "out.pdf")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv, stdin=None):
+        import subprocess
+        import sys
+
+        return subprocess.run([sys.executable, "-m", "pyzwebkitgtk", *argv], input=stdin,
+                              capture_output=True, timeout=120)
+
+    def size_mm(self, data=None):
+        reader = PdfReader(io.BytesIO(data) if data is not None else self.out)
+        box = reader.pages[0].mediabox
+        return round(float(box.width) / MM), round(float(box.height) / MM)
+
+    def text(self):
+        return PdfReader(self.out).pages[0].extract_text()
+
+    def test_local_file_with_linked_stylesheet(self):
+        res = self.run_cli(os.path.join(FIXTURES, "linked.html"), self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.size_mm(), (120, 120))
+        self.assertIn(b"1 page(s)", res.stderr)
+
+    def test_page_options_and_ignore_css(self):
+        res = self.run_cli("-s", "A5", "-O", "landscape", "-T", "1cm", "--ignore-css-page",
+                           os.path.join(FIXTURES, "page_size.html"), self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.size_mm(), (210, 148))
+
+    def test_stdin_to_stdout_with_root(self):
+        html = b'<link rel="stylesheet" href="linked.css"><p>from stdin</p>'
+        res = self.run_cli("--root", FIXTURES, "-q", "-", "-", stdin=html)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.startswith(b"%PDF"))
+        self.assertEqual(self.size_mm(res.stdout), (120, 120))
+        self.assertNotIn(b"page(s)", res.stderr)
+
+    def test_url_input(self):
+        res = self.run_cli(f"{SERVER.origin}/landscape.html", self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.size_mm(), (210, 148))
+
+    def test_utf8_without_meta_charset(self):
+        res = self.run_cli(os.path.join(FIXTURES, "utf8_nometa.html"), self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Olá, ação — ünïcode", self.text())
+
+    def test_errors(self):
+        res = self.run_cli("--root", os.path.join(FIXTURES, "nope"),
+                           os.path.join(FIXTURES, "linked.html"), self.out)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn(b"outside --root", res.stderr)
+        res = self.run_cli(f"{SERVER.origin}/missing.html", self.out)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(b"HTTP 404", res.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_only_served_root_is_reachable(self):
+        html = f'<img src="{OTHER.origin}/linked.css?cli-blocked"><p>x</p>'.encode()
+        res = self.run_cli("--root", FIXTURES, "-", self.out, stdin=html)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(any("cli-blocked" in p for p in OTHER.requests))
 
 
 if __name__ == "__main__":

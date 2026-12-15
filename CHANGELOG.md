@@ -28,6 +28,12 @@ Breaking redesign as generic bindings; requires a ZWebKitGTK release with the
   cannot load anything later.
 - `allowed_origins` validates hosts strictly and accepts local files only as a
   directory (`file:///srv/docs/`), never the whole filesystem.
+- `pyzwebkitgtk` command (and `python -m pyzwebkitgtk`): convert an HTML
+  file, URL or stdin to PDF, wkhtmltopdf-style (`INPUT OUTPUT`, page size,
+  orientation, margins, JavaScript, timeouts). Local files are served from a
+  temporary 127.0.0.1 server rooted at their directory, so relative assets
+  load and nothing else is reachable unless allowed.
+- Documents without a declared charset are decoded as UTF-8.
 - Documentation: `docs/guide.md` and `docs/api.md`; runnable examples in
   `examples/` (quickstart, table of contents, batch worker, untrusted
   documents, minimal browser).
