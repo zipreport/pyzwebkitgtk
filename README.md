@@ -22,6 +22,22 @@ Two layers:
   untrusted documents, a minimal browser
 - [Changelog](CHANGELOG.md)
 
+## Command line
+
+```sh
+pyzwebkitgtk invoice.html invoice.pdf                 # local file; relative CSS/images/fonts load
+pyzwebkitgtk https://example.com/report report.pdf    # URL
+cat page.html | pyzwebkitgtk --root assets/ - - > page.pdf
+pyzwebkitgtk -s Letter -O landscape -T 15mm -B 15mm --ignore-css-page in.html out.pdf
+```
+
+Local files are served from a temporary HTTP server on 127.0.0.1 rooted at the
+file's directory (`--root` widens it); the document can load only from there,
+plus `--allow ORIGIN` (or anything with `--allow-any`). Run `pyzwebkitgtk -h`
+for all options (JavaScript, ready message, timeout, page limit). Without a
+display it re-runs itself under `xvfb-run` when available. Exit status: 0 ok,
+1 render error, 2 usage error.
+
 ## Print engine
 
 ```python

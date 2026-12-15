@@ -30,6 +30,9 @@ dependencies = []
 [project.optional-dependencies]
 pdf = ["pypdf>=4"]
 
+[project.scripts]
+pyzwebkitgtk = "pyzwebkitgtk.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/zipreport/pyzwebkitgtk"
 Repository = "https://github.com/zipreport/pyzwebkitgtk"

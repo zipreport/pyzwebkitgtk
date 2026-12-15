@@ -17,6 +17,7 @@ service or in your own GTK application. The function-level reference is in
 9. [Threads, processes and throughput](#9-threads-processes-and-throughput)
 10. [Using your own WebView](#10-using-your-own-webview)
 11. [Testing](#11-testing)
+12. [Command line](#12-command-line)
 
 ## 1. Concepts
 
@@ -312,3 +313,51 @@ WEBKIT_SANDBOX=0 scripts/test-container.sh -k toc   # without the sandbox, one t
 The integration tests start local HTTP servers, render the fixtures in
 `tests/integration/fixtures` and inspect the PDFs with `pypdf` (page sizes,
 text, page counts).
+
+## 12. Command line
+
+The `pyzwebkitgtk` command (also `python -m pyzwebkitgtk`) converts one HTML
+document to PDF, in the spirit of wkhtmltopdf:
+
+```sh
+pyzwebkitgtk [options] INPUT OUTPUT
+```
+
+| INPUT | How it is loaded |
+|---|---|
+| `page.html` | served from a temporary HTTP server on 127.0.0.1 rooted at the file's directory, so relative stylesheets, images, fonts and `url()` references work |
+| `http(s)://...` | loaded directly |
+| `-` | HTML read from stdin; relative URLs resolve against `--root` (default: the current directory) |
+
+OUTPUT is a PDF path or `-` for stdout.
+
+| Option | Meaning |
+|---|---|
+| `-s, --page-size` | `A3`, `A4` (default), `A5`, `Letter`, `Legal` or `WxH`, e.g. `100x150mm`, `4x6in` |
+| `-O, --orientation` | `portrait` or `landscape` |
+| `-T/-R/-B/-L` | top/right/bottom/left margin (`15`, `15mm`, `1cm`, `0.5in`, `36pt`, `96px`); unset sides become 10mm once any is given |
+| `--ignore-css-page` | use these page options even where the document's `@page` sets size/margins |
+| `--root DIR` | directory served for a local or stdin INPUT; files outside it (`../shared.css`) need a wider root |
+| `--allow ORIGIN` | also allow loads from this origin (repeatable), e.g. `https://fonts.gstatic.com` |
+| `--allow-any` | no origin filter at all |
+| `--enable-javascript` | run page scripts |
+| `--ready-message NAME` | wait for `window.webkit.messageHandlers.NAME.postMessage()` (implies JavaScript) |
+| `--no-target-counter` | do not resolve `target-counter(attr(href), page)` |
+| `--timeout SECONDS` | load + print limit (default 60) |
+| `--max-pages N` | fail above N pages (needs `pypdf`) |
+| `--user-agent`, `--dpi` | passed to the renderer |
+| `-q, --quiet` | no summary line on stderr |
+
+For local and stdin input, the document may load only from the served root
+(plus `--allow` origins), so a template cannot pull in remote trackers or reach
+internal hosts by accident. For URL input there is no filter unless `--allow`
+is given; then the URL's own origin must be one of them.
+
+Documents without a declared charset are read as UTF-8. Without `DISPLAY` or
+`WAYLAND_DISPLAY`, the command re-runs itself under `xvfb-run -a` when it is
+installed. Exit status: 0 success, 1 render error (load failure, HTTP error,
+timeout, page limit), 2 usage error.
+
+Each run starts a fresh WebKit web process (roughly 0.3–1 s). For many
+documents, use a `Renderer` in one process instead
+([`examples/batch.py`](../examples/batch.py)).

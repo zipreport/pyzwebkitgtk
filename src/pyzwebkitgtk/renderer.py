@@ -328,6 +328,7 @@ class Renderer:
     def _settings(self):
         s = self._rt.WebKit.Settings()
         s.set_enable_javascript(self.policy.javascript)
+        s.set_default_charset("utf-8")      # documents without a declared charset
         s.set_enable_webgl(False)
         s.set_enable_webaudio(False)
         s.set_enable_media(False)
