@@ -215,7 +215,7 @@ Defaults for every `Renderer`:
 |---|---|
 | JavaScript off | `Policy(javascript=False)`; WebGL, WebAudio, media, local storage and databases are always off |
 | Ephemeral network session | no cookies, cache or site data persisted or shared with other renderers; all of it is cleared after every job |
-| Navigation lock | once the requested document commits, new main-frame loads (links, scripts, meta refresh) are stopped; iframes load normally. A navigation started before the document finished loading fails the render (it has cancelled the document's pending loads) rather than print it with content missing |
+| Navigation lock | once the requested document commits, new main-frame loads (links, scripts, meta refresh) are stopped; iframes load normally. A navigation started before the document finished loading fails the render rather than print it with content missing: one that cancelled the document's pending loads, or a script navigation while the document was parsed (the parser stops at the script; the document's `load` event never runs; with a `ready_message` posted after that script, the render times out waiting for it) |
 | Between jobs | the view is reset to `about:blank` (the only navigation allowed); if that load does not commit, the view and its web process are dropped |
 | New windows, downloads | refused, including `Content-Disposition: attachment` responses |
 | HTTP errors | a main document with status >= 400 fails the render |
