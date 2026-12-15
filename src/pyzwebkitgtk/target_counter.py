@@ -1,71 +1,113 @@
-"""Engine-level target-counter (two-pass).
+"""Two-pass ``target-counter(attr(href), page)`` helpers (pure Python).
 
-WebKit does not resolve `target-counter(attr(href), page)` in content. We render
-once, read the element id -> page map (dumped by the fork), then append
-per-anchor overrides (`a[href="#id"]::after { content: "<page>" }`) and render
-again. This targets the common table-of-contents pattern and avoids a second
-layout pass inside WebKit.
+WebKit does not resolve ``target-counter()`` during layout. The renderer prints
+once in measure-only mode, reads the ``element-id page`` map the fork writes,
+then prints again with a user style sheet that replaces each
+``target-counter(attr(href), page)`` with the resolved page number, scoped to
+the selectors that used it.
 """
-import os
+import html
 import re
+from urllib.parse import unquote
 
-_TARGET = re.compile(
-    r"target-counter\(\s*attr\(\s*href\s*\)\s*,\s*page\s*\)", re.I)
+_TARGET = re.compile(r"target-counter\(\s*attr\(\s*href\s*\)\s*,\s*page\s*\)", re.I)
+_STYLE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.I | re.S)
+_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_PSEUDO = re.compile(r"(::?(?:after|before))\s*$", re.I)
+_HREF = re.compile(r"""<a\b[^>]*?\bhref\s*=\s*(["'])(#[^"']*)\1""", re.I)
 
 
-def uses_target_counter(html_text):
-    return bool(_TARGET.search(html_text))
+def uses_target_counter(text: str) -> bool:
+    return bool(_TARGET.search(text))
 
 
-def find_pseudo(html_text):
-    """Return the pseudo-element ('::after'/'::before') whose rule uses
-    target-counter, or None."""
-    for style in re.findall(r"<style\b[^>]*>(.*?)</style>", html_text, re.S | re.I):
-        for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", style):
-            if not _TARGET.search(m.group(2)):
+def find_rules(html_text: str) -> list[tuple[str, str, str]]:
+    """``(base_selector, pseudo, content_value)`` for each selector whose rule's
+    ``content`` uses target-counter, from the document's ``<style>`` blocks."""
+    rules = []
+    for style in _STYLE.findall(html_text):
+        style = re.sub(r"/\*.*?\*/", "", style, flags=re.S)
+        for match in _RULE.finditer(style):
+            content = _content_value(match.group(2))
+            if content is None or not _TARGET.search(content):
                 continue
-            selector = m.group(1).lower()
-            if "::after" in selector or ":after" in selector:
-                return "::after"
-            if "::before" in selector or ":before" in selector:
-                return "::before"
-    return None
+            prelude = match.group(1).rsplit(";", 1)[-1]   # drop `@import ...;` etc.
+            for selector in _split_selectors(prelude):
+                pseudo = _PSEUDO.search(selector)
+                if not pseudo or selector.startswith("@"):
+                    continue
+                base = selector[:pseudo.start()].rstrip() or "*"
+                rules.append((base, "::" + pseudo.group(1).lstrip(":").lower(), content))
+    return rules
 
 
-def read_page_map(path):
+def _split_selectors(prelude):
+    """Split a selector list on top-level commas (not inside ``:is(a, b)``)."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(prelude):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(prelude[start:i])
+            start = i + 1
+    parts.append(prelude[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _content_value(body):
+    value = None
+    for decl in body.split(";"):
+        name, sep, val = decl.partition(":")
+        if sep and name.strip().lower() == "content":
+            value = val.strip()
+    return value
+
+
+def href_targets(html_text: str) -> list[tuple[str, str]]:
+    """Unique ``(href_value, element_id)`` pairs of in-document anchor links."""
+    seen = {}
+    for match in _HREF.finditer(html_text):
+        href = html.unescape(match.group(2))
+        if href not in seen and len(href) > 1:
+            seen[href] = unquote(href[1:])
+    return list(seen.items())
+
+
+def read_page_map(path: str) -> dict[str, int]:
+    """Parse the fork's ``element-id page`` dump; missing file -> ``{}``."""
     pages = {}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                parts = line.split()
-                if len(parts) == 2:
-                    try:
-                        pages[parts[0]] = int(parts[1])
-                    except ValueError:
-                        pass
+                parts = line.rsplit(None, 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    pages[parts[0]] = int(parts[1])
     except OSError:
         pass
     return pages
 
 
-def href_targets(html_text):
-    """Unique fragment ids referenced by anchors."""
-    seen = []
-    for m in re.finditer(r"""<a\b[^>]*href\s*=\s*["']#([^"']+)["']""",
-                         html_text, re.I):
-        tid = m.group(1)
-        if tid not in seen:
-            seen.append(tid)
-    return seen
-
-
-def build_overrides(html_text, page_map, pseudo):
-    """Per-anchor content overrides with the resolved page numbers."""
-    rules = []
-    for tid in href_targets(html_text):
-        page = page_map.get(tid)
+def build_overrides(html_text: str, page_map: dict[str, int]) -> str:
+    """User style sheet text resolving target-counter for every linked id."""
+    rules = find_rules(html_text)
+    out = []
+    for href, element_id in href_targets(html_text):
+        page = page_map.get(element_id)
         if page is None:
             continue
-        rules.append(
-            f'a[href="#{tid}"]{pseudo}{{content:"{page}" !important;}}')
-    return "".join(rules)
+        number = css_string(str(page))
+        for base, pseudo, content in rules:
+            value = _TARGET.sub(lambda _m: number, content)
+            value = re.sub(r"\s*!\s*important\s*$", "", value, flags=re.I)
+            out.append(f"{base}[href={css_string(href)}]{pseudo}"
+                       f"{{content:{value} !important}}")
+    return "\n".join(out)
+
+
+def css_string(text: str) -> str:
+    """Quote ``text`` as a CSS string literal."""
+    escaped = (text.replace("\\", "\\\\").replace('"', '\\"')
+               .replace("\n", "\\a ").replace("\r", "\\d "))
+    return f'"{escaped}"'

@@ -17,7 +17,3 @@ wheel or sdist:
   `zipreport/zwebkitgtk` (`LICENSE`, `LICENSE-BSD-2-Clause`, `NOTICE.md`).
 - **PyGObject / GTK 4 / GLib**: LGPL-2.1-or-later / LGPL-2.1-or-later — system
   packages; see their distribution notices.
-- `scripts/setup-runtime.sh` installs runtime/test tools via apt (including
-  Ghostscript, poppler, Java/veraPDF) as separate programs; they are not part of
-  the Python package. If distributing a container image, include their license
-  texts and source pointers.

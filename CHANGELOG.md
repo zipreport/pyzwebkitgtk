@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.0 — unreleased
+
+Breaking redesign as generic bindings; requires a ZWebKitGTK release with the
+`zwebkit-*` print settings.
+
+- New layered API: `load()`/`webkit_version()` (runtime), `print_to_pdf()` and
+  `PageSetup` (print any `WebKit.WebView`), and the `Renderer`/`Policy`/
+  `RenderResult` print engine with `render_url()` and `render_html()`.
+- Documents load over regular URLs or from strings; the `webprint://` scheme,
+  `bundle_root`, file confinement and asset size caps are gone.
+- `@page` size/margins are resolved by the fork (linked stylesheets and
+  `@media print` included) instead of regex parsing in Python.
+- target-counter: measure-only pass and page-map path are per-job print
+  settings (no environment variables); overrides are scoped to the selectors
+  that use `target-counter()` and keep the rest of their `content`.
+- `Policy.allowed_origins` enforces an origin allow-list with a WebKit
+  content filter; `ready_message` now waits for the message (or times out)
+  and requires `javascript=True`.
+- `Renderer` is a context manager and refuses use from other threads.
+- Navigation lock covers the main frame only (iframes load); downloads are
+  refused; HTTP statuses >= 400 fail the render; print timeouts terminate the
+  web process (WebKit cannot cancel a print); the file printer is looked up by
+  its translated GTK name; page maps work with WebKit's sandbox enabled.
+- Removed: `WebKitEngine`, `WebKitSession`, `SecurityPolicy`, `parse_page_css`,
+  `parse_page_orientation`, `process_rss_mb`, the multicol height rewrite, the
+  `pdfinfo` dependency and `scripts/setup-runtime.sh`. `pypdf` is the optional
+  `[pdf]` extra.
+
 ## 0.2.0 — 2026-12-15
 
 - Remove the Paged.js compatibility mode and vendored Paged.js asset

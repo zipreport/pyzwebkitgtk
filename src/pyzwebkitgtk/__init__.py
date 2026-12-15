@@ -1,39 +1,35 @@
-"""Python bindings for ZWebKitGTK.
+"""Python bindings for ZWebKitGTK (WebKitGTK 6.0 with native CSS Paged Media).
 
-``pyzwebkitgtk`` wraps the ZWebKitGTK library fork (patched WebKitGTK 6.0)
-with a headless HTML/CSS -> PDF print engine, warm sessions, a security
-policy for untrusted documents, optional JS/ready-message support and a
-two-pass ``target-counter()`` helper.
+Two layers:
 
-The WebKitGTK code itself lives in the separate ``zipreport/zwebkitgtk``
-repository; this project only provides the Python binding layer.
+* runtime and printing: :func:`load` gives the GI ``Gtk``/``WebKit`` modules
+  of the fork, and :func:`print_to_pdf` prints any loaded ``WebKit.WebView``
+  with the fork's paged-media features, so you can build your own browser or
+  tool on ``gi.repository.WebKit``;
+* print engine: :class:`Renderer` loads URLs or HTML strings in a warm,
+  locked-down WebView and writes PDFs.
+
+GI is only imported on first use, so pure helpers work without a runtime.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
-from . import target_counter  # noqa: E402
+from .page import PageSetup
+from .printing import PrintError, PrintTimeout, print_to_pdf
+from .renderer import Policy, Renderer, RenderError, RenderResult
+from .runtime import RuntimeUnavailable, load, webkit_version
 
-_ENGINE_EXPORTS = (
-    "WebKitEngine",
-    "WebKitSession",
-    "SecurityPolicy",
+__all__ = [
+    "__version__",
+    "load",
+    "webkit_version",
+    "RuntimeUnavailable",
+    "PageSetup",
+    "print_to_pdf",
+    "PrintError",
+    "PrintTimeout",
+    "Renderer",
+    "Policy",
     "RenderError",
     "RenderResult",
-    "parse_page_css",
-    "parse_page_orientation",
-)
-
-
-def __getattr__(name):
-    # Import the GI/WebKit-dependent engine lazily so the package and its
-    # pure helpers can be imported without a WebKitGTK runtime.
-    if name in _ENGINE_EXPORTS:
-        from . import engine
-
-        value = getattr(engine, name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-__all__ = ["__version__", "target_counter", *_ENGINE_EXPORTS]
+]

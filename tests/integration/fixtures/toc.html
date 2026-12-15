@@ -1,0 +1,9 @@
+<!doctype html><html><head><style>
+@page { size: A5; margin: 10mm }
+.toc a::after { content: " p" target-counter(attr(href), page); }
+section { break-before: page; }
+</style></head><body>
+<ul class="toc"><li><a href="#s1">One</a></li><li><a href="#s2">Two</a></li></ul>
+<section id="s1"><h1>Section one</h1><p>See <a href="#s2">crossref</a>.</p></section>
+<section id="s2"><h1>Section two</h1></section>
+</body></html>

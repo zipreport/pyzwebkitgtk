@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyzwebkitgtk"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Python bindings for ZWebKitGTK (headless WebKitGTK 6.0 HTML/CSS -> PDF engine)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "LGPL-2.1-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Joao Pinheiro", email = "jpinheiro@blackshield.pt" }]
-keywords = ["webkitgtk", "zwebkitgtk", "paged-media", "css", "pdf", "printing", "footnotes"]
+keywords = ["webkitgtk", "zwebkitgtk", "paged-media", "css", "pdf", "printing", "html-to-pdf"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -23,18 +23,27 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Printing",
     "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
 ]
 dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pypdf>=4"]
 
 [project.urls]
 Homepage = "https://github.com/zipreport/pyzwebkitgtk"
 Repository = "https://github.com/zipreport/pyzwebkitgtk"
 Issues = "https://github.com/zipreport/pyzwebkitgtk/issues"
 "ZWebKitGTK library" = "https://github.com/zipreport/zwebkitgtk"
-"Reference consumer" = "https://github.com/zipreport/webprint"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+pyzwebkitgtk = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "pyzwebkitgtk.__version__" }
