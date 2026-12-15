@@ -62,11 +62,11 @@ with Renderer(policy) as r:
   CSS nesting around them are not evaluated.
 - **Security defaults**: JavaScript off, ephemeral network session, the main
   frame cannot navigate away from the requested document (iframes still load),
-  the view is reset to `about:blank` between jobs, new windows and downloads
+  the view is reset to `about:blank` and website data cleared between jobs, new windows and downloads
   are refused, HTTP error statuses (>= 400) fail the render, and a timeout
   kills the web process. WebKit's bubblewrap sandbox stays
-  on; the renderer registers its temp directory with it before the first web
-  process starts. `Policy.allowed_origins` blocks every load outside the listed origins
+  on; each renderer's own web context grants it only a directory for that
+  renderer's target-counter page maps. `Policy.allowed_origins` blocks every load outside the listed origins
   (plus `data:`/`blob:`/`about:`) with a WebKit content filter; without it,
   network access is unrestricted, so restrict egress at the network level too
   when rendering untrusted documents.
@@ -98,8 +98,8 @@ your own views, the map file must be in a directory registered with
 ## Requirements
 
 - A ZWebKitGTK build or install (`libwebkitgtk-6.0`, `WebKit-6.0.typelib`,
-  helper processes, injected bundle). The `zwebkit-*` print settings used here
-  need a ZWebKitGTK release that includes them; stock WebKitGTK ignores them.
+  helper processes, injected bundle), 2.54.5-r3 or later: the `zwebkit-*`
+  print settings used here need it; stock WebKitGTK ignores them.
 - PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`).
 - A display (`xvfb-run -a` when headless).
 

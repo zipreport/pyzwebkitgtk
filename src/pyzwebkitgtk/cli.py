@@ -8,8 +8,9 @@ server on 127.0.0.1 rooted at the file's directory (``--root`` to widen it), so
 relative stylesheets, images and fonts load; documents may only load from that
 server (plus ``--allow`` origins); URL input may load only from the URL's
 origin (plus ``--allow``). ``--allow-any`` lifts the filter. Stdin input gets no local files unless
-``--root`` is given. The server never lists directories or follows symlinks
-out of the root.
+``--root`` is given. The server never lists directories, follows symlinks
+out of the root, or serves dot-prefixed paths (``.git/``, ``.env``); every
+other file under the root is readable by the document.
 """
 from __future__ import annotations
 
@@ -26,13 +27,15 @@ from urllib.parse import quote, urlsplit
 
 from . import __version__
 from .page import PAPER_SIZES, PageSetup
-from .renderer import Policy, Renderer, RenderError
+from .renderer import Policy, Renderer, RenderError, decode_html
 from .runtime import RuntimeUnavailable
 
 _XVFB_MARKER = "PYZWEBKITGTK_UNDER_XVFB"
 DEFAULT_MARGIN_MM = 10.0
 _LENGTH = re.compile(r"\s*(\d+(?:\.\d+)?)\s*(mm|cm|in|pt|px)?\s*", re.I)
 _TO_MM = {"mm": 1.0, "cm": 10.0, "in": 25.4, "pt": 25.4 / 72, "px": 25.4 / 96}
+_PAGE_WXH = re.compile(r"\s*(\d+(?:\.\d+)?)\s*(mm|cm|in|pt|px)?\s*x"
+                       r"\s*(\d+(?:\.\d+)?)\s*(mm|cm|in|pt|px)?\s*", re.I)
 
 
 def length_mm(text: str) -> float:
@@ -47,14 +50,14 @@ def page_size(text: str):
     """A paper name (``A4``, ``Letter``...) or ``WIDTHxHEIGHT`` (mm by default)."""
     if text.lower() in PAPER_SIZES:
         return text
-    width, sep, height = text.lower().partition("x")
-    if not sep:
+    match = _PAGE_WXH.fullmatch(text)
+    if not match:
         raise argparse.ArgumentTypeError(
             f"invalid page size {text!r}: use {', '.join(sorted(PAPER_SIZES))} or WxH, e.g. 100x150mm")
-    unit = re.search(r"(mm|cm|in|pt|px)\s*$", height)
-    if unit and not re.search(r"(mm|cm|in|pt|px)\s*$", width):
-        width += unit.group(1)
-    return (length_mm(width), length_mm(height))
+    width, width_unit, height, height_unit = match.groups()
+    height_unit = (height_unit or "mm").lower()
+    width_unit = (width_unit or height_unit).lower()
+    return (float(width) * _TO_MM[width_unit], float(height) * _TO_MM[height_unit])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     page.add_argument("-s", "--page-size", type=page_size, default="A4", metavar="SIZE",
                       help="A3, A4, A5, Letter, Legal or WxH, e.g. 100x150mm (default A4)")
     page.add_argument("-O", "--orientation", choices=("portrait", "landscape"),
-                      type=str.lower)
+                      type=str.lower, help="paper orientation (default portrait)")
     for flag, name in (("-T", "top"), ("-R", "right"), ("-B", "bottom"), ("-L", "left")):
         page.add_argument(flag, f"--margin-{name}", type=length_mm, metavar="LEN",
                           help=f"{name} margin, e.g. 15mm, 1cm, 0.5in (default: GTK's paper "
@@ -92,8 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
                           ".postMessage() (implies --enable-javascript)")
     doc.add_argument("--no-target-counter", action="store_true",
                      help="do not resolve target-counter(attr(href), page)")
-    doc.add_argument("--user-agent", metavar="UA")
-    doc.add_argument("--dpi", type=int)
+    doc.add_argument("--user-agent", metavar="UA", help="User-Agent sent with every request")
+    doc.add_argument("--dpi", type=int,
+                     help="print resolution for rasterised content (default: GTK's)")
     limits = p.add_argument_group("limits")
     limits.add_argument("--timeout", type=float, default=60, metavar="SECONDS",
                         help="load + print time limit (default 60)")
@@ -134,15 +138,24 @@ class _RootHandler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         root = os.path.realpath(self.directory)
         path = self.translate_path(self.path)
+        if _dot_prefixed(os.path.relpath(path, self.directory)):
+            self.send_error(404)      # dotfiles and dot-directories (.git, .env)
+            return None
         candidates = [path]
         if os.path.isdir(path):   # every index file the base class might serve, not just the dir
             names = getattr(self, "index_pages", ("index.html", "index.htm"))
             candidates += [os.path.join(path, name) for name in names]
         for candidate in candidates:
-            if os.path.commonpath([root, os.path.realpath(candidate)]) != root:
+            real = os.path.realpath(candidate)
+            # Outside the root, or reached through a symlink into a dot path.
+            if os.path.commonpath([root, real]) != root or _dot_prefixed(os.path.relpath(real, root)):
                 self.send_error(404)
                 return None
         return super().send_head()
+
+
+def _dot_prefixed(relpath):
+    return any(s.startswith(".") for s in relpath.split(os.sep) if s not in ("", "."))
 
 
 def _maybe_reexec_under_xvfb(argv):
@@ -154,10 +167,28 @@ def _maybe_reexec_under_xvfb(argv):
         os.execve(xvfb, [xvfb, "-a", sys.executable, "-m", "pyzwebkitgtk", *argv], env)
 
 
-def main(argv=None) -> int:
+def _url_origin(url):
+    """``scheme://host[:port]`` of ``url``, without userinfo."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{parts.port}" if parts.port is not None else ""
+    return f"{parts.scheme.lower()}://{host}{port}"
+
+
+def run(argv=None) -> int:
+    """Program entry point: like :func:`main`, but re-executes itself under
+    ``xvfb-run`` when there is no display."""
+    return main(argv, reexec=True)
+
+
+def main(argv=None, *, reexec: bool = False) -> int:
+    """Run the command in this process and return its exit status. With
+    ``reexec`` (the program entry point), replace the process with one under
+    ``xvfb-run`` when there is no display, once the input is validated."""
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
-    _maybe_reexec_under_xvfb(argv)
 
     is_url = re.match(r"^https?://", args.input, re.I) is not None
     margins = (args.margin_top, args.margin_right, args.margin_bottom, args.margin_left)
@@ -170,28 +201,32 @@ def main(argv=None) -> int:
     except ValueError as exc:
         return _fail(f"invalid page options: {exc}", 2)
 
+    if not is_url and args.input != "-":
+        path = os.path.realpath(args.input)
+        if not os.path.isfile(path):
+            return _fail(f"input not found: {args.input}", 2)
+        root = os.path.realpath(args.root or os.path.dirname(path))
+        if os.path.commonpath([root, path]) != root:
+            return _fail(f"input {args.input} is outside --root {root}", 2)
+        if _dot_prefixed(os.path.relpath(path, root)):
+            return _fail(f"input {args.input} is a dot-prefixed path, which is never served", 2)
+    if reexec:
+        _maybe_reexec_under_xvfb(argv)   # before stdin is read: the new process reads it
+
     server = None
     tmp = None
     try:
         if is_url:
-            parts = urlsplit(args.input)
-            origins = None if args.allow_any else (f"{parts.scheme}://{parts.netloc}", *args.allow)
+            origins = None if args.allow_any else (_url_origin(args.input), *args.allow)
         else:
             if args.input == "-":
-                html = sys.stdin.read()
+                html = decode_html(sys.stdin.buffer.read())
                 if args.root:
                     root = os.path.realpath(args.root)
                 else:   # untrusted stdin HTML gets no local files by default
                     tmp = tempfile.mkdtemp(prefix="pyzwebkitgtk-cli-")
                     root = os.path.join(tmp, "root")
                     os.mkdir(root)
-            else:
-                path = os.path.realpath(args.input)
-                if not os.path.isfile(path):
-                    return _fail(f"input not found: {args.input}", 2)
-                root = os.path.realpath(args.root or os.path.dirname(path))
-                if os.path.commonpath([root, path]) != root:
-                    return _fail(f"input {args.input} is outside --root {root}", 2)
             server = _Server(root)
             origins = None if args.allow_any else (server.origin, *args.allow)
 
@@ -238,4 +273,4 @@ def _fail(message, code):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

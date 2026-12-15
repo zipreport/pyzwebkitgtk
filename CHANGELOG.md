@@ -2,8 +2,8 @@
 
 ## 0.3.0 — unreleased
 
-Breaking redesign as generic bindings; requires a ZWebKitGTK release with the
-`zwebkit-*` print settings.
+Breaking redesign as generic bindings; requires ZWebKitGTK 2.54.5-r3 or later
+(the `zwebkit-*` print settings).
 
 - New layered API: `load()`/`webkit_version()` (runtime), `print_to_pdf()` and
   `PageSetup` (print any `WebKit.WebView`), and the `Renderer`/`Policy`/
@@ -36,6 +36,32 @@ Breaking redesign as generic bindings; requires a ZWebKitGTK release with the
   its own origin; stdin gets no local files without `--root`; the server
   never lists directories or follows symlinks out of the root.
 - Documents without a declared charset are decoded as UTF-8.
+- Behaviour and limits (#2):
+  - `pyzwebkitgtk.cli.main()` runs in-process; only the `pyzwebkitgtk` program
+    (`cli.run()`, `python -m pyzwebkitgtk`) re-executes under `xvfb-run`, after
+    validating its input.
+  - Target-counter parsing is linear, and its override style sheet (one rule
+    per resolved link and selector) is capped at 4 MiB: past it the render
+    fails (`RenderError`). Both run within `Policy.timeout`.
+    `Renderer(target_counter=False)` also applies to `render_html()`.
+  - Cookies, cache and storage are cleared after every job; a failed or
+    unconfirmed clear drops the view and the session. The reset allows only
+    `about:blank` and drops the view when that load does not commit.
+  - The CLI server returns 404 for dot-prefixed paths (`.git/`, `.env`), also
+    when reached through a symlink, and an input at such a path is a usage
+    error. Stdin honours `<meta charset>`; `WxH` sizes take units on both
+    sides; URL origins ignore userinfo.
+  - `Policy(timeout=...)` and `print_to_pdf(timeout=...)` must be finite and
+    positive, and `Policy(max_pages=...)` at least 1 (`ValueError`); nested
+    renders and `close()` during a render raise `RuntimeError`.
+  - A main-frame navigation the document starts before it finished loading,
+    or a cancelled load of it (`window.stop()`), fails the render ("... before
+    it finished loading"): the document's pending loads are gone, so a PDF
+    would miss content. One started after
+    the document loaded is stopped and the document printed.
+  - Each `Renderer` has its own WebKit web context, whose sandbox grant holds
+    only that renderer's page maps; `RenderResult.print_s` excludes the
+    post-job reset.
 - Documentation: `docs/guide.md` and `docs/api.md`; runnable examples in
   `examples/` (quickstart, table of contents, batch worker, untrusted
   documents, minimal browser).

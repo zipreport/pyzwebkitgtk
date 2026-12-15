@@ -5,6 +5,7 @@ application (e.g. a browser built directly on ``gi.repository.WebKit``).
 """
 from __future__ import annotations
 
+import math
 import os
 import pathlib
 from typing import TYPE_CHECKING
@@ -47,6 +48,9 @@ def print_to_pdf(web_view, path: str | os.PathLike, *, page_setup: PageSetup | N
     write; with the WebKit sandbox, register it with
     ``WebContext.add_path_to_sandbox`` before the first web process starts).
     """
+    if timeout is not None and not (isinstance(timeout, (int, float))
+                                    and math.isfinite(timeout) and timeout > 0):
+        raise ValueError(f"timeout must be None or a finite number > 0: {timeout!r}")
     rt = load()
     path = os.path.abspath(os.fspath(path))
     settings = rt.Gtk.PrintSettings()

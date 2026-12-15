@@ -3,15 +3,20 @@
 Run inside the fork's container under a display, e.g. scripts/test-container.sh.
 """
 import functools
+import gc
 import http.server
 import io
 import os
+import shutil
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
-from pyzwebkitgtk import (PageSetup, Policy, PrintTimeout, Renderer, RenderError,
-                          RuntimeUnavailable, load, print_to_pdf)
+from pyzwebkitgtk import (PageSetup, Policy, PrintError, PrintTimeout, Renderer, RenderError,
+                          RuntimeUnavailable, load, print_to_pdf, target_counter)
+from pyzwebkitgtk import renderer as renderer_mod
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 MM = 72 / 25.4
@@ -26,15 +31,36 @@ except (RuntimeUnavailable, ImportError) as exc:
 class _Server:
     def __init__(self, directory):
         self.requests = []
+        self.headers = []           # (path, request headers)
         server = self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *args):
                 server.requests.append(self.path)
+                server.headers.append((self.path, dict(self.headers)))
+
+            def do_GET(self):
+                if self.path.startswith("/stream"):
+                    # A document still arriving when its own script navigates.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<!doctype html><p>top of document</p><script>"
+                                     b"location.href='/page_size.html?hijack-stream'</script>"
+                                     + b"<!-- " + b"x" * 8192 + b" -->")
+                    self.wfile.flush()
+                    time.sleep(1.5)
+                    self.wfile.write(b"<p>bottom of document</p>")
+                    return
+                if "slow" in self.path:
+                    time.sleep(1.0)
+                super().do_GET()
 
             def end_headers(self):
                 if "attachment" in self.path:
                     self.send_header("Content-Disposition", 'attachment; filename="x.html"')
+                if "setcookie" in self.path:
+                    self.send_header("Set-Cookie", "tenant=A; Path=/")
                 super().end_headers()
 
         self.httpd = http.server.ThreadingHTTPServer(
@@ -65,6 +91,9 @@ class RenderTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        # Collect the test's leftover cycles (GObject wrappers among them) here,
+        # on the GTK thread: collected on an HTTP server thread, they abort.
+        gc.collect()
 
     def render(self, name, renderer=None, policy=None, **kwargs):
         with renderer or Renderer(policy, **kwargs) as r:
@@ -119,6 +148,11 @@ class RenderTests(unittest.TestCase):
     def test_navigation_away_is_blocked(self):
         self.render("refresh.html")
         self.assertIn("original document", self.texts()[0])
+        # The refresh fires while the measure pass prints; the lock keeps the
+        # document for the second print.
+        self.render("refresh_tc.html")
+        self.assertIn("original document", self.texts()[0])
+        self.assertEqual(self.sizes_mm(), [(210, 297)])
 
     def test_script_navigation_is_blocked(self):
         # Prints only after the page's 1s ready message, i.e. well after the
@@ -128,19 +162,14 @@ class RenderTests(unittest.TestCase):
         self.assertIn("original document", self.texts()[0])
         self.assertEqual(self.sizes_mm(), [(210, 297)])
 
-    def _spin(self, ms):
-        rt = load()
-        loop = rt.GLib.MainLoop()
-        rt.GLib.timeout_add(ms, loop.quit)
-        loop.run()
-
     def test_finished_document_cannot_navigate_between_jobs(self):
+        # The finished document (and its timers) is gone once the job returns.
         with Renderer(Policy(javascript=True), ready_message="ready") as r:
             r.render_url(f"{SERVER.origin}/late_nav.html", self.out)
-            self._spin(1500)
+            self.assertEqual(r._view.get_uri(), "about:blank")
         with Renderer() as r:
             r.render_url(f"{SERVER.origin}/late_refresh.html", self.out)
-            self._spin(2000)
+            self.assertEqual(r._view.get_uri(), "about:blank")
             r.render_url(f"{SERVER.origin}/landscape.html", self.out)
         self.assertEqual([p for p in SERVER.requests if "hijack" in p], [])
 
@@ -169,7 +198,7 @@ class RenderTests(unittest.TestCase):
         with Renderer() as r:
             r.render_url(f"{SERVER.origin}/page_size.html", self.out)   # creates the session
             r._network_session.connect("download-started", lambda *a: started.append(a))
-            with self.assertRaises(RenderError):
+            with self.assertRaisesRegex(RenderError, "load failed"):
                 r.render_url(f"{SERVER.origin}/page_size.html?attachment", self.out)
             rt = load()
             loop = rt.GLib.MainLoop()
@@ -214,7 +243,7 @@ class RenderTests(unittest.TestCase):
         with Renderer(policy) as r:
             r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
             r.render_url(f"{SERVER.origin}/page_size.html", self.out)
-            with self.assertRaises(RenderError):
+            with self.assertRaisesRegex(RenderError, "load failed"):
                 r.render_url(f"{OTHER.origin}/page_size.html", self.out)
         self.assertEqual([p for p in OTHER.requests if "filtered" in p or "page_size" in p], [])
         with Renderer() as r:
@@ -228,7 +257,7 @@ class RenderTests(unittest.TestCase):
 
     def test_timeout_kills_view_and_renderer_recovers(self):
         with Renderer(Policy(javascript=True, timeout=3)) as r:
-            with self.assertRaises(RenderError):
+            with self.assertRaisesRegex(RenderError, "timeout"):
                 r.render_url(f"{SERVER.origin}/hang.html", self.out)
             r.render_url(f"{SERVER.origin}/page_size.html", self.out)
         self.assertEqual(self.sizes_mm(), [(100, 150)])
@@ -241,9 +270,354 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual(self.sizes_mm()[0], size, name)
 
     def test_max_pages(self):
-        with Renderer(Policy(max_pages=2)) as r, self.assertRaises(RenderError):
+        with Renderer(Policy(max_pages=2)) as r, self.assertRaisesRegex(RenderError, "page limit"):
             r.render_url(f"{SERVER.origin}/toc.html", self.out)
         self.assertFalse(os.path.exists(self.out))
+
+    # -- issue #2 --------------------------------------------------------
+    def toc_html(self):
+        with open(os.path.join(FIXTURES, "toc.html"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_issue2_target_counter_respects_deadline(self):
+        real_read = target_counter.read_page_map
+
+        def slow_read(path):
+            time.sleep(6.5)
+            return real_read(path)
+
+        with mock.patch.object(target_counter, "read_page_map", slow_read), \
+                mock.patch.object(target_counter, "build_overrides",
+                                  wraps=target_counter.build_overrides) as build:
+            with Renderer(Policy(timeout=6)) as r, self.assertRaisesRegex(RenderError, "timeout"):
+                r.render_url(f"{SERVER.origin}/toc.html", self.out)
+        build.assert_not_called()
+
+    def test_issue2_target_counter_false_and_true(self):
+        base = f"{SERVER.origin}/"
+        with mock.patch.object(target_counter, "build_overrides",
+                               wraps=target_counter.build_overrides) as build:
+            with Renderer(target_counter=False) as r:
+                r.render_html(self.toc_html(), self.out, base_uri=base)
+            build.assert_not_called()
+            self.assertNotIn("One p2", self.texts()[0])
+            with Renderer() as r:                                   # auto: resolved
+                r.render_html(self.toc_html(), self.out, base_uri=base)
+            self.assertEqual(build.call_count, 1)
+            self.assertIn("One p2", self.texts()[0])
+            with Renderer() as r:                                   # auto, not used: one pass
+                r.render_html("<p>plain</p>", self.out, base_uri=base)
+            self.assertEqual(build.call_count, 1)
+            with Renderer(target_counter=True) as r:                # forced
+                r.render_html("<p>plain</p>", self.out, base_uri=base)
+            self.assertEqual(build.call_count, 2)
+
+    def test_issue2_unresolved_links_keep_their_content(self):
+        html = ('<style>a::after { content: " [p" target-counter(attr(href), page) "]"; }'
+                'section { break-before: page; }</style><p><a href="#s1">one</a> '
+                '<a href="#missing">gone</a></p><section id="s1">S1</section>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        text = self.texts()[0]
+        self.assertIn("one [p2]", text)
+        self.assertIn("gone [p", text)
+
+    def test_issue2_cookies_do_not_survive_jobs(self):
+        with Renderer() as r:
+            r.render_url(f"{SERVER.origin}/linked.html?setcookie", self.out)
+            r.render_url(f"{SERVER.origin}/landscape.html?cookiecheck", self.out)
+        within = [h.get("Cookie") for p, h in SERVER.headers if p.startswith("/linked.css")]
+        self.assertIn("tenant=A", within)          # positive control: cookies work in a job
+        later = [h.get("Cookie") for p, h in SERVER.headers if "cookiecheck" in p]
+        self.assertEqual(later, [None])
+
+    def test_issue2_user_agent_and_dpi(self):
+        with Renderer(user_agent="pzw-test-agent/1", dpi=150) as r:
+            r.render_url(f"{SERVER.origin}/page_size.html?ua-check", self.out)
+        agents = [h.get("User-Agent") for p, h in SERVER.headers if "ua-check" in p]
+        self.assertEqual(agents, ["pzw-test-agent/1"])
+        self.assertEqual(self.sizes_mm(), [(100, 150)])
+
+    def test_issue2_per_call_and_custom_page_setup(self):
+        with Renderer(css_page_size=False) as r:
+            r.render_url(f"{SERVER.origin}/landscape.html", self.out, page_setup=PageSetup("A5"))
+            self.assertEqual(self.sizes_mm(), [(148, 210)])
+            r.render_url(f"{SERVER.origin}/landscape.html", self.out,
+                         page_setup=PageSetup(size=(100, 150)))
+            self.assertEqual(self.sizes_mm(), [(100, 150)])
+            r.render_url(f"{SERVER.origin}/landscape.html", self.out)
+            self.assertEqual(self.sizes_mm(), [(210, 297)])
+
+    def test_issue2_missing_page_map_is_an_error(self):
+        real = renderer_mod.print_to_pdf
+
+        def without_map(view, path, **kwargs):
+            kwargs.pop("target_pages_file", None)
+            return real(view, path, **kwargs)
+
+        with mock.patch.object(renderer_mod, "print_to_pdf", without_map):
+            with Renderer() as r, self.assertRaisesRegex(RenderError, "no page map"):
+                r.render_url(f"{SERVER.origin}/toc.html", self.out)
+
+    def test_issue2_reset_cannot_be_hijacked(self):
+        with Renderer(Policy(javascript=True, timeout=10), ready_message="ready") as r:
+            for _ in range(5):
+                r.render_url(f"{SERVER.origin}/reset_race.html", self.out)
+                # The reset commits about:blank or, when the page keeps cancelling
+                # that load, the view is dropped: the document never survives.
+                self.assertTrue(r._view is None or r._view.get_uri() == "about:blank")
+            # The finished document must not run on: its beacons stop while the
+            # next (slow) job loads.
+            beacons = lambda: sum("beacon=" in p for p in SERVER.requests)  # noqa: E731
+            before = beacons()
+            r.render_url(f"{SERVER.origin}/ready.html?slow", self.out)
+            self.assertLessEqual(beacons() - before, 3)
+        self.assertIn("ready now", self.texts()[0])
+
+    def test_issue2_close_during_render_is_refused(self):
+        rt = load()
+        errors = []
+        with Renderer(Policy(timeout=10)) as r:
+            def close():
+                try:
+                    r.close()
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+                return False
+
+            rt.GLib.idle_add(close)
+            try:
+                r.render_url(f"{SERVER.origin}/page_size.html", self.out)
+            except Exception as exc:  # noqa: BLE001
+                self.fail(f"close() during the render broke it: {exc!r}")
+        self.assertEqual(errors, ["Renderer: close() during a render"])
+
+    def test_issue2_nested_render_is_refused(self):
+        rt = load()
+        errors = []
+        other = os.path.join(self.tmp.name, "other.pdf")
+        with Renderer(Policy(timeout=10)) as r:
+            def nested():
+                try:
+                    r.render_url(f"{SERVER.origin}/landscape.html", other)
+                except Exception as exc:  # noqa: BLE001
+                    # Not the exception: its traceback would keep the view in a
+                    # cycle that GC may then collect on the HTTP server thread.
+                    errors.append((type(exc), str(exc)))
+                return False
+
+            rt.GLib.idle_add(nested)
+            try:
+                r.render_url(f"{SERVER.origin}/page_size.html", self.out)
+            except RenderError as exc:
+                errors.append((type(exc), str(exc)))
+        self.assertEqual([e[0] for e in errors], [RuntimeError])
+        self.assertIn("in progress", errors[0][1])
+        self.assertEqual(self.sizes_mm(), [(100, 150)])
+
+    def test_issue2_inline_navigation_while_loading(self):
+        # Its slow image is cancelled by the navigation: an explicit error, not
+        # "Load request cancelled" and not a PDF missing the image.
+        with Renderer(Policy(javascript=True, timeout=15)) as r:
+            with self.assertRaisesRegex(RenderError, "before it finished loading"):
+                r.render_url(f"{SERVER.origin}/nav_loading.html", self.out)
+            r.render_url(f"{SERVER.origin}/page_size.html", self.out)    # still usable
+
+    def test_issue2_navigation_cutting_the_document_fails(self):
+        with Renderer(Policy(javascript=True, timeout=15)) as r:
+            with self.assertRaisesRegex(RenderError, "before it finished loading"):
+                r.render_url(f"{SERVER.origin}/stream", self.out)
+
+    def test_issue2_selector_webkit_rejects_drops_only_itself(self):
+        html = ('<style>@page{size:A5;margin:10mm} .toc a::after, .x\\ ::after, ::part(x)::after'
+                '{content:" p" target-counter(attr(href), page)} section{break-before:page}</style>'
+                '<ul class="toc"><li><a href="#s1">One</a></li></ul><section id="s1">S1</section>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertIn("One p2", self.texts()[0])
+
+    def test_issue2_failed_website_data_clear_drops_the_session(self):
+        rt = load()
+
+        def failing_clear(_manager, _task):
+            raise rt.GLib.Error("clear failed")
+
+        with Renderer() as r:
+            r.render_url(f"{SERVER.origin}/page_size.html", self.out)
+            session = r._network_session
+            with mock.patch.object(rt.WebKit.WebsiteDataManager, "clear_finish", failing_clear):
+                r.render_url(f"{SERVER.origin}/page_size.html", self.out)
+            self.assertIsNone(r._view)
+            self.assertIsNone(r._network_session)
+            r.render_url(f"{SERVER.origin}/page_size.html", self.out)   # a fresh session
+            self.assertIsNot(r._network_session, session)
+
+    def test_issue2_fired_reset_timers_are_not_removed_again(self):
+        rt = load()
+        results = []
+        real = rt.GLib.source_remove
+
+        def recording_remove(source_id):
+            results.append(real(source_id))
+            return results[-1]
+
+        with Renderer() as r, mock.patch.object(renderer_mod, "RESET_TIMEOUT_S", 0.0001), \
+                mock.patch.object(rt.GLib, "source_remove", recording_remove):
+            r.render_url(f"{SERVER.origin}/page_size.html", self.out)
+        self.assertNotIn(False, results)      # False: the source was already gone
+
+    def test_issue2_sandbox_grant_holds_only_page_maps(self):
+        rt = load()
+        grants = []
+        real = rt.WebKit.WebContext.add_path_to_sandbox
+
+        def recording_grant(context, path, read_only):
+            grants.append((context, path, read_only))
+            return real(context, path, read_only)
+
+        with mock.patch.object(rt.WebKit.WebContext, "add_path_to_sandbox", recording_grant), \
+                Renderer(Policy(allowed_origins=(SERVER.origin,))) as r, Renderer() as other:
+            r.render_url(f"{SERVER.origin}/toc.html", self.out)
+            self.assertIn("One p2", self.texts()[0])
+            other.render_url(f"{SERVER.origin}/toc.html", self.out)
+            # Each renderer's own context is granted only its own map directory,
+            # which holds no other file of the renderer (filters, PDFs).
+            self.assertEqual(grants, [(r._web_context, r._map_dir, False),
+                                      (other._web_context, other._map_dir, False)])
+            self.assertIsNot(other._web_context, r._web_context)
+            self.assertNotEqual(os.path.commonpath([r._map_dir, r._tmpdir]), r._map_dir)
+
+    def test_issue2_print_seconds_exclude_reset(self):
+        with Renderer() as r:
+            real = r._blank
+
+            def slow_blank():
+                real()
+                time.sleep(0.8)
+
+            r._blank = slow_blank
+            res = r.render_url(f"{SERVER.origin}/page_size.html", self.out)
+        self.assertGreater(res.total_s - res.load_s - res.print_s, 0.7)
+
+
+class PagedMediaTests(unittest.TestCase):
+    """zipreport/zwebkitgtk#2: CSS page geometry applied by the fork (patch 0070)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "out.pdf")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        # Collect the test's leftover cycles (GObject wrappers among them) here,
+        # on the GTK thread: collected on an HTTP server thread, they abort.
+        gc.collect()
+
+    def render(self, html, policy=None):
+        with Renderer(policy) as r:
+            r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+        return PdfReader(self.out).pages[0]
+
+    @staticmethod
+    def positions(page):
+        found = {}
+
+        def visit(text, cm, tm, _font, _size):
+            if text.strip() and text.strip() not in found:
+                found[text.strip()] = cm[4] + tm[4] * cm[0]
+        page.extract_text(visitor_text=visit)
+        return found
+
+    def test_zwk2_named_page_sets_the_paper(self):
+        page = self.render("<style>@page{size:A5} @page cover{size:200mm 200mm} "
+                           "body{page:cover}</style><p>x</p>")
+        self.assertAlmostEqual(float(page.mediabox.width), 200 * MM, delta=0.6)
+        self.assertAlmostEqual(float(page.mediabox.height), 200 * MM, delta=0.6)
+
+    def test_zwk2_named_page_margins_match_the_layout(self):
+        body = "body{margin:0} p{margin:0}</style><p>L</p><p style='margin-left:100mm'>M</p>"
+        named = self.positions(self.render(
+            "<style>@page{margin:20mm} @page cover{size:A4; margin:0} body{page:cover} " + body))
+        unnamed = self.positions(self.render("<style>@page{size:A4; margin:0} " + body))
+        self.assertAlmostEqual(named["L"], 0, delta=0.5)
+        self.assertAlmostEqual(named["M"], unnamed["M"], delta=0.5)   # same layout scale
+
+    def test_zwk2_root_page_name_wins_over_body(self):
+        page = self.render("<style>@page a{size:150mm 150mm} @page b{size:120mm 120mm} "
+                           "html{page:a} body{page:b}</style><p>x</p>")
+        self.assertAlmostEqual(float(page.mediabox.width), 150 * MM, delta=0.6)
+
+    def test_zwk2_keyword_and_percentage_geometry(self):
+        page = self.render("<style>@page{size:landscape}</style><p>x</p>")
+        self.assertEqual((round(float(page.mediabox.width)), round(float(page.mediabox.height))),
+                         (842, 595))
+        page = self.render("<style>@page{size:A4; margin:10%} body{margin:0} p{margin:0}"
+                           "</style><p>L</p>")
+        self.assertAlmostEqual(self.positions(page)["L"], 0.1 * 210 * MM, delta=0.5)
+
+    def test_zwk2_negative_margin_discards_the_css_geometry(self):
+        body = "body{margin:0} p{margin:0}</style><p>L</p><p style='margin-left:100mm'>M</p>"
+        page = self.render("<style>@page{size:A5; margin:-5mm} " + body)
+        self.assertAlmostEqual(float(page.mediabox.width), 210 * MM, delta=1)
+        job = self.positions(self.render("<style>" + body))
+        self.assertEqual(self.positions(page), job)     # laid out on the job's margins too
+
+    def test_zwk2_unchanged_paper_is_not_rebuilt(self):
+        body = "body{margin:0} p{margin:0}</style><p>L</p><p style='text-align:right'>R</p>"
+        same = self.positions(self.render("<style>@page{size:A4; margin:10mm} " + body))["R"]
+        job = self.positions(self.render("<style>@page{margin:10mm} " + body))["R"]
+        self.assertAlmostEqual(same, job, delta=0.05)
+
+    def test_zwk2_metric_margins_are_exact(self):
+        page = self.render("<style>@page{size:A4; margin:10mm 20mm} body{margin:0} p{margin:0}"
+                           "</style><p>L</p>")
+        self.assertAlmostEqual(self.positions(page)["L"], 20 * MM, delta=0.1)
+
+    def test_zwk2_beforeprint_rules_apply_to_the_paper(self):
+        page = self.render("<script>addEventListener('beforeprint', function () {"
+                           "var s = document.createElement('style'); s.textContent = '@page{size:A5}';"
+                           "document.head.appendChild(s); });</script><p>x</p>",
+                           Policy(javascript=True))
+        self.assertAlmostEqual(float(page.mediabox.width), 148 * MM, delta=1)
+
+    def test_zwk2_out_of_range_lengths_keep_the_job_paper(self):
+        for css in ("@page{size:1e30px 1e30px}", "@page{size:calc(1e38px * 10) 100mm}",
+                    "@page{margin:1e30px}"):
+            page = self.render(f"<style>{css}</style><p>x</p>")
+            self.assertAlmostEqual(float(page.mediabox.width), 210 * MM, delta=1, msg=css)
+
+    def test_zwk2_failed_page_map_write_fails_the_print(self):
+        rt = load()
+        # The positive control's map must be writable by the sandboxed web
+        # process: a fresh context, granted the directory before its first one.
+        map_dir = tempfile.mkdtemp()
+        context = rt.WebKit.WebContext()
+        context.add_path_to_sandbox(map_dir, False)
+        view = rt.WebKit.WebView(web_context=context)
+        window = rt.Gtk.Window()
+        window.set_child(view)
+        window.present()
+        loop = rt.GLib.MainLoop()
+        view.connect("load-changed", lambda v, e: e == rt.WebKit.LoadEvent.FINISHED and loop.quit())
+        view.load_uri(f"{SERVER.origin}/toc.html")
+        loop.run()
+        try:
+            with self.assertRaises(PrintError):
+                print_to_pdf(view, self.out, measure_only=True,
+                             target_pages_file="/nonexistent-dir/pages.txt")
+            # Opens, then the write fails (ENOSPC); a path that is not a regular
+            # file is not removed (a symlink: /dev/full itself cannot be unlinked).
+            full = os.path.join(map_dir, "full")
+            os.symlink("/dev/full", full)
+            with self.assertRaises(PrintError):
+                print_to_pdf(view, self.out, measure_only=True, target_pages_file=full)
+            self.assertTrue(os.path.lexists(full))
+            ok_map = os.path.join(map_dir, "pages.txt")
+            print_to_pdf(view, self.out, measure_only=True, target_pages_file=ok_map)
+            self.assertTrue(os.path.getsize(ok_map))
+        finally:
+            window.destroy()
+            shutil.rmtree(map_dir, ignore_errors=True)
 
 
 class CliTests(unittest.TestCase):
@@ -253,6 +627,9 @@ class CliTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        # Collect the test's leftover cycles (GObject wrappers among them) here,
+        # on the GTK thread: collected on an HTTP server thread, they abort.
+        gc.collect()
 
     def run_cli(self, *argv, stdin=None, cwd=None):
         import subprocess
@@ -350,6 +727,49 @@ class CliTests(unittest.TestCase):
         text = self.text()
         self.assertNotIn(secret, text)
         self.assertNotIn("page.html", text)       # no directory listing
+
+    def test_issue2_cli_allow_and_user_agent_and_dpi(self):
+        with open(os.path.join(self.tmp.name, "cross.html"), "w", encoding="utf-8") as f:
+            f.write(f'<img src="{OTHER.origin}/linked.css?cli-allow"><p>x</p>')
+        page = os.path.join(self.tmp.name, "cross.html")
+        res = self.run_cli("--allow", OTHER.origin, "--user-agent", "pzw-cli-agent/1",
+                           "--dpi", "150", page, self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        agents = [h.get("User-Agent") for p, h in OTHER.headers if "cli-allow" in p]
+        self.assertEqual(agents, ["pzw-cli-agent/1"])
+
+    def test_issue2_cli_javascript_and_ready_message(self):
+        html = (b"<p id=m>static</p><script>document.getElementById('m').textContent="
+                b"'scripted'</script>")
+        self.run_cli("-", self.out, stdin=html)
+        self.assertIn("static", self.text())
+        res = self.run_cli("--enable-javascript", "-", self.out, stdin=html)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("scripted", self.text())
+        res = self.run_cli("--ready-message", "ready", f"{SERVER.origin}/ready.html", self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("ready now", self.text())
+
+    def test_issue2_cli_max_pages(self):
+        res = self.run_cli("--max-pages", "1", f"{SERVER.origin}/toc.html", self.out)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(b"page limit", res.stderr)
+
+    def test_issue2_cli_no_target_counter_on_stdin(self):
+        with open(os.path.join(FIXTURES, "toc.html"), "rb") as f:
+            html = f.read()
+        res = self.run_cli("--root", FIXTURES, "-", self.out, stdin=html)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("One p2", self.text())
+        res = self.run_cli("--no-target-counter", "--root", FIXTURES, "-", self.out, stdin=html)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("One p2", self.text())
+
+    def test_issue2_cli_stdin_honours_meta_charset(self):
+        html = '<meta charset="iso-8859-1"><p>café crème</p>'.encode("latin-1")
+        res = self.run_cli("-", self.out, stdin=html)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("café crème", self.text())
 
     def test_only_served_root_is_reachable(self):
         html = f'<img src="{OTHER.origin}/linked.css?cli-blocked"><p>x</p>'.encode()
