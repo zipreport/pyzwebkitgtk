@@ -1,88 +1,104 @@
 # pyzwebkitgtk
 
-Python bindings for **ZWebKitGTK**, the patched WebKitGTK 6.0 library fork with
-native CSS Paged Media (margin boxes, running content, `target-counter()` page
-map, footnotes, vertical writing).
+Python bindings for **ZWebKitGTK**, the WebKitGTK 6.0 library fork with native
+CSS Paged Media (`@page` sizes/margins and margin boxes, running content,
+`target-counter()`, footnotes, vertical writing). The library itself lives in
+[`zipreport/zwebkitgtk`](https://github.com/zipreport/zwebkitgtk); this
+package is the Python layer on top of it.
 
-> **ZWebKitGTK is just a library fork.** The WebKitGTK source, patches, build
-> and release artifacts live in [`zipreport/zwebkitgtk`](https://github.com/zipreport/zwebkitgtk).
-> This repository is the separate Python project that binds that library and
-> provides the headless HTML/CSS → PDF print engine.
+Two layers:
 
-## What's here
+| Layer | API | Use it to |
+|---|---|---|
+| Runtime + printing | `load()`, `print_to_pdf()`, `PageSetup` | build your own browser/tool on `gi.repository.WebKit` and print any loaded `WebView` with the fork's paged-media features |
+| Print engine | `Renderer`, `Policy`, `RenderResult` | turn URLs or HTML strings into PDFs with a warm, locked-down WebView |
 
-| Path | Contents |
-|---|---|
-| `src/pyzwebkitgtk/engine.py` | headless WebKitGTK print engine, warm sessions, security policy, JS/ready-message support, target-counter two-pass |
-| `src/pyzwebkitgtk/target_counter.py` | two-pass `target-counter(attr(href), page)` page-map helpers |
-| `scripts/setup-runtime.sh` | stages ZWebKitGTK helper processes/injected bundle and runtime packages inside a build container |
-| `tests/` | binding/unit tests |
+## Print engine
+
+```python
+from pyzwebkitgtk import Policy, Renderer
+
+policy = Policy(allowed_origins=("http://reports:8080",), timeout=60)
+with Renderer(policy) as r:
+    res = r.render_url("http://reports:8080/invoice.html", "invoice.pdf")
+    print(res.pages, f"{res.total_s * 1000:.0f} ms")
+    r.render_html("<h1>Hi</h1>", "hi.pdf", base_uri="http://reports:8080/")
+```
+
+- **Page geometry** comes from the document's `@page` `size`/`margin` (including
+  linked stylesheets and `@media print`), resolved by the fork. `PageSetup`
+  supplies the defaults where CSS says `auto`; pass `css_page_size=False` to
+  force the `PageSetup`.
+- **`target-counter(attr(href), page)`** is resolved with a measure-only pass
+  plus a second print (`target_counter="auto"` detects it in the document HTML;
+  `True`/`False` force it). Only the selectors that use it get page numbers.
+  The rules must be in the document's `<style>` blocks; `@media` conditions and
+  CSS nesting around them are not evaluated.
+- **Security defaults**: JavaScript off, ephemeral network session, the main
+  frame cannot navigate away from the requested document (iframes still load),
+  new windows and downloads are refused, HTTP error statuses (>= 400) fail the
+  render, and a timeout kills the web process. WebKit's bubblewrap sandbox stays
+  on; the renderer registers its temp directory with it before the first web
+  process starts. `Policy.allowed_origins` blocks every load outside the listed origins
+  (plus `data:`/`blob:`/`about:`) with a WebKit content filter; without it,
+  network access is unrestricted, so restrict egress at the network level too
+  when rendering untrusted documents.
+- **JavaScript** is opt-in: `Policy(javascript=True)`, optionally with
+  `ready_message="name"`; the page then calls
+  `window.webkit.messageHandlers.name.postMessage(...)` when it is ready to print.
+- `Policy.max_pages` and `RenderResult.pages` need `pypdf`
+  (`pip install 'pyzwebkitgtk[pdf]'`).
+
+A `Renderer` must be used from the thread that created it (GTK is single
+threaded); for parallel rendering, run one renderer per process.
+
+## Your own browser or tool
+
+```python
+from pyzwebkitgtk import PageSetup, load, print_to_pdf
+
+rt = load()                      # Gtk, WebKit, GLib, Gio from the fork
+view = rt.WebKit.WebView()
+...                              # embed, load and drive it as usual
+print_to_pdf(view, "page.pdf", page_setup=PageSetup(size="A4", margins_mm=15))
+```
+
+WebKit cannot cancel a print, so a `print_to_pdf` timeout terminates the view's
+web process (reload before reusing the view). For target-counter page maps from
+your own views, the map file must be in a directory registered with
+`WebContext.add_path_to_sandbox` before the first web process starts.
 
 ## Requirements
 
-- A ZWebKitGTK build (`libwebkitgtk-6.0`, `WebKit-6.0.typelib`, helper
-  processes and injected bundle). Consumers pin a release such as
-  `zwebkitgtk-2.54.5-r2` (see `zwebkitgtk/PIN`/tags).
-- PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`) and WebKitGTK's
-  typelib/library on `GI_TYPELIB_PATH` / `LD_LIBRARY_PATH` / `WEBKIT_EXEC_PATH`
-  (or an installed ZWebKitGTK).
-- A display; headless runs use `xvfb-run -a`.
+- A ZWebKitGTK build or install (`libwebkitgtk-6.0`, `WebKit-6.0.typelib`,
+  helper processes, injected bundle). The `zwebkit-*` print settings used here
+  need a ZWebKitGTK release that includes them; stock WebKitGTK ignores them.
+- PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`).
+- A display (`xvfb-run -a` when headless).
 
-## Usage
-
-```python
-from pyzwebkitgtk import SecurityPolicy, WebKitEngine
-
-engine = WebKitEngine(js=False, timeout=60)
-result = engine.render("document.html", "out.pdf")
-print(result.pages, f"{result.total_s * 1000:.0f} ms")
-```
-
-For batch workloads, reuse one `WebKitSession` (the warm-worker building block)
-or use `WebKitEngine` repeatedly; sessions are thread-safe via the engine's
-render lock. JavaScript and a page-ready signal are opt-in (`js=True` with
-`ready_message=...`); the bindings do not bundle a pagination polyfill.
-
-## Runtime setup in a container
-
-Inside a build container whose ZWebKitGTK build tree is mounted at `/build`:
+For an uninstalled build tree, point the runtime at it:
 
 ```sh
-BUILD_DIR=/build/build254 bash scripts/setup-runtime.sh
+export GI_TYPELIB_PATH=$BUILD:/usr/lib/x86_64-linux-gnu/girepository-1.0
+export LD_LIBRARY_PATH=$BUILD/lib
+export WEBKIT_EXEC_PATH=$BUILD/bin
+export WEBKIT_INJECTED_BUNDLE_PATH=$BUILD/lib
 ```
-
-Then point the GI/library environment at that build (`GI_TYPELIB_PATH`,
-`LD_LIBRARY_PATH`, `WEBKIT_EXEC_PATH`). Consumers such as `zipreport/webprint`
-mount this repository at `/pyzwebkitgtk` and set `PYZWEBKITGTK_SRC`.
 
 ## Install / test
 
-The package is published as a standard sdist/wheel on GitHub releases and is
-prepared for PyPI publishing via `.github/workflows/publish.yml` (package name
-**`pyzwebkitgtk`**):
-
 ```sh
-# from a release wheel
-pip install pyzwebkitgtk-0.2.0-py3-none-any.whl
-# or editable from a checkout
-pip install -e .
-python -m unittest discover -s tests -v
-# build distributions locally
-python -m build && python -m twine check dist/*
+pip install 'pyzwebkitgtk[pdf]'           # or: pip install -e '.[pdf]'
+python -m unittest discover -s tests      # unit tests (integration tests skip without a runtime)
+ZWEBKITGTK_BUILD=../zwebkitgtk/zwebkitgtk/build scripts/test-container.sh   # full suite in Docker
 ```
 
-PyPI package name: **`pyzwebkitgtk`**. System-level dependencies (PyGObject with
-GTK 4, and the ZWebKitGTK 6.0 library/typelib/helpers) still need to be present
-on the machine/container; they are not pulled in as pip wheels.
-
-`pyzwebkitgtk` keeps the engine import lazy, so pure helpers (`target_counter`)
-and packaging tests work without a GTK/WebKit runtime.
+`scripts/test-container.sh` runs with WebKit's sandbox, which needs extra
+container privileges; `WEBKIT_SANDBOX=0` runs without it.
 
 ## License
 
-LGPL-2.1-or-later (same as the WebPrint engine); see `LICENSE` and
-`THIRD_PARTY_NOTICES.md`. ZWebKitGTK itself is LGPL-2.1-or-later / BSD-2-Clause;
-see `zipreport/zwebkitgtk` for the library notices and corresponding source.
-
-For CSS Paged Media features/gaps see `zipreport/zwebkitgtk`'s
+LGPL-2.1-or-later; see `LICENSE` and `THIRD_PARTY_NOTICES.md`. ZWebKitGTK is
+LGPL-2.1-or-later / BSD-2-Clause; see `zipreport/zwebkitgtk`. For CSS Paged
+Media features and gaps see its
 [`PAGED_MEDIA.md`](https://github.com/zipreport/zwebkitgtk/blob/master/PAGED_MEDIA.md).

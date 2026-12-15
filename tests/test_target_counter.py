@@ -1,53 +1,62 @@
 """Unit tests for pyzwebkitgtk.target_counter (pure Python, no GI needed)."""
 import os
-import sys
 import tempfile
 import unittest
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(ROOT, "src"))
+from pyzwebkitgtk import target_counter as T
 
-from pyzwebkitgtk import target_counter as T  # noqa: E402
-
-
-def write(path, text):
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    return path
+TOC = """<style>
+/* .ignored a::after { content: target-counter(attr(href), page) } */
+.toc a::after, .toc a:before { content: leader('.') target-counter(attr(href), page) !important; }
+p a::after { content: "x"; }
+</style>
+<ul class="toc"><li><a href="#one">1</a></li><li><a href='#two&amp;b'>2</a></li></ul>
+<p><a href="#one">again</a> <a href="http://example.com/#three">ext</a> <a href="#">top</a>
+<a href="#a%20b">enc</a></p>"""
 
 
 class TargetCounterTests(unittest.TestCase):
     def test_detection(self):
-        self.assertTrue(T.uses_target_counter(
-            "<style>a::after{content: target-counter(attr(href), page)}</style>"))
-        self.assertFalse(T.uses_target_counter(
-            "<style>a::after{content: target-counter('#x', page)}</style>"))
-        self.assertFalse(T.uses_target_counter("<style>a::after{content: 'x'}</style>"))
+        self.assertTrue(T.uses_target_counter("a::after{content: target-counter( attr(href) , page)}"))
+        self.assertFalse(T.uses_target_counter("a::after{content: target-counter('#x', page)}"))
 
-    def test_find_pseudo(self):
-        self.assertEqual(T.find_pseudo(
-            "<style>a::after{content: target-counter(attr(href), page)}</style>"), "::after")
-        self.assertEqual(T.find_pseudo(
-            "<style>a:before{content: target-counter(attr(href), page)}</style>"), "::before")
-        self.assertIsNone(T.find_pseudo("<style>a::after{content: 'plain'}</style>"))
-        self.assertIsNone(T.find_pseudo("<p>x</p>"))
+    def test_find_rules_scopes_selectors_and_keeps_content(self):
+        self.assertEqual(T.find_rules(TOC), [
+            (".toc a", "::after", "leader('.') target-counter(attr(href), page) !important"),
+            (".toc a", "::before", "leader('.') target-counter(attr(href), page) !important"),
+        ])
+        self.assertEqual(T.find_rules("<p>x</p>"), [])
+
+    def test_find_rules_selector_lists_and_at_rules(self):
+        html = ('<style>@import url(x.css);\n:is(.a, .b) a::after, nav a::before '
+                '{ content: target-counter(attr(href), page) }</style>')
+        self.assertEqual([r[:2] for r in T.find_rules(html)],
+                         [(":is(.a, .b) a", "::after"), ("nav a", "::before")])
+
+    def test_href_targets(self):
+        self.assertEqual(T.href_targets(TOC),
+                         [("#one", "one"), ("#two&b", "two&b"), ("#a%20b", "a b")])
+
+    def test_overrides_only_for_rule_selectors(self):
+        css = T.build_overrides(TOC, {"one": 4, "a b": 7})
+        self.assertEqual(css.splitlines(), [
+            '.toc a[href="#one"]::after{content:leader(\'.\') "4" !important}',
+            '.toc a[href="#one"]::before{content:leader(\'.\') "4" !important}',
+            '.toc a[href="#a%20b"]::after{content:leader(\'.\') "7" !important}',
+            '.toc a[href="#a%20b"]::before{content:leader(\'.\') "7" !important}',
+        ])
+        self.assertEqual(T.build_overrides(TOC, {}), "")
+
+    def test_css_string_escapes(self):
+        self.assertEqual(T.css_string('a"b\\c\nd'), '"a\\"b\\\\c\\a d"')
 
     def test_page_map(self):
         with tempfile.TemporaryDirectory() as d:
-            good = write(os.path.join(d, "pages.txt"), "alpha 1\nbeta 2\n")
-            self.assertEqual(T.read_page_map(good), {"alpha": 1, "beta": 2})
-            partly = write(os.path.join(d, "partial.txt"),
-                           "alpha 3\n\nthree words here\nbeta notanumber\n")
-            self.assertEqual(T.read_page_map(partly), {"alpha": 3})
-            self.assertEqual(T.read_page_map(os.path.join(d, "nope.txt")), {})
-
-    def test_hrefs_and_overrides(self):
-        html = ('<p><a href="#one">1</a> <a href="#two">2</a> <a href="#one">again</a>'
-                ' <a href="http://example.com/#three">external</a></p>')
-        self.assertEqual(T.href_targets(html), ["one", "two"])
-        ov = T.build_overrides(html, {"one": 4}, "::after")
-        self.assertEqual(ov, 'a[href="#one"]::after{content:"4" !important;}')
-        self.assertNotIn("two", T.build_overrides(html, {}, "::after"))
+            path = os.path.join(d, "pages.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("alpha 1\nbeta 2\n\nthree words 3\nbad x\n")
+            self.assertEqual(T.read_page_map(path), {"alpha": 1, "beta": 2, "three words": 3})
+            self.assertEqual(T.read_page_map(os.path.join(d, "missing.txt")), {})
 
 
 if __name__ == "__main__":

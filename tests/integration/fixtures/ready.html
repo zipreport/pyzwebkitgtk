@@ -1,0 +1,6 @@
+<!doctype html><html><body><p id="msg">not ready</p><script>
+setTimeout(function () {
+  document.getElementById("msg").textContent = "ready now";
+  window.webkit.messageHandlers.ready.postMessage("done");
+}, 300);
+</script></body></html>
