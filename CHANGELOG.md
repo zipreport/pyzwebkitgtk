@@ -32,7 +32,9 @@ Breaking redesign as generic bindings; requires a ZWebKitGTK release with the
   file, URL or stdin to PDF, wkhtmltopdf-style (`INPUT OUTPUT`, page size,
   orientation, margins, JavaScript, timeouts). Local files are served from a
   temporary 127.0.0.1 server rooted at their directory, so relative assets
-  load and nothing else is reachable unless allowed.
+  load and nothing else is reachable unless allowed; URL input is limited to
+  its own origin; stdin gets no local files without `--root`; the server
+  never lists directories or follows symlinks out of the root.
 - Documents without a declared charset are decoded as UTF-8.
 - Documentation: `docs/guide.md` and `docs/api.md`; runnable examples in
   `examples/` (quickstart, table of contents, batch worker, untrusted

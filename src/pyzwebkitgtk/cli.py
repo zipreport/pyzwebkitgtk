@@ -6,7 +6,10 @@ INPUT is a local HTML file, an http(s) URL, or ``-`` (HTML on stdin); OUTPUT is
 a PDF path or ``-`` (stdout). Local files are served from a temporary HTTP
 server on 127.0.0.1 rooted at the file's directory (``--root`` to widen it), so
 relative stylesheets, images and fonts load; documents may only load from that
-server (plus ``--allow`` origins).
+server (plus ``--allow`` origins); URL input may load only from the URL's
+origin (plus ``--allow``). ``--allow-any`` lifts the filter. Stdin input gets no local files unless
+``--root`` is given. The server never lists directories or follows symlinks
+out of the root.
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from . import __version__
 from .page import PAPER_SIZES, PageSetup
@@ -77,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     doc = p.add_argument_group("document")
     doc.add_argument("--root", metavar="DIR",
                      help="directory served for a local INPUT (default: its directory; "
-                          "for stdin: the current directory)")
+                          "for stdin: none)")
     doc.add_argument("--allow", action="append", default=[], metavar="ORIGIN",
                      help="also allow loads from this origin (repeatable), "
                           "e.g. https://fonts.gstatic.com")
@@ -105,7 +108,7 @@ class _Server:
     """Serves a directory on 127.0.0.1 on an ephemeral port."""
 
     def __init__(self, root):
-        handler = functools.partial(_QuietHandler, directory=root)
+        handler = functools.partial(_RootHandler, directory=root)
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.origin = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -118,9 +121,23 @@ class _Server:
         self.httpd.server_close()
 
 
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+class _RootHandler(http.server.SimpleHTTPRequestHandler):
+    """Serves files under ``directory`` only: no listings, no symlink escapes."""
+
     def log_message(self, *args):
         pass
+
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
+
+    def send_head(self):
+        root = os.path.realpath(self.directory)
+        target = os.path.realpath(self.translate_path(self.path))
+        if os.path.commonpath([root, target]) != root:
+            self.send_error(404)
+            return None
+        return super().send_head()
 
 
 def _maybe_reexec_under_xvfb(argv):
@@ -152,11 +169,17 @@ def main(argv=None) -> int:
     tmp = None
     try:
         if is_url:
-            origins = None if args.allow_any or not args.allow else tuple(args.allow)
+            parts = urlsplit(args.input)
+            origins = None if args.allow_any else (f"{parts.scheme}://{parts.netloc}", *args.allow)
         else:
             if args.input == "-":
                 html = sys.stdin.read()
-                root = os.path.realpath(args.root or os.getcwd())
+                if args.root:
+                    root = os.path.realpath(args.root)
+                else:   # untrusted stdin HTML gets no local files by default
+                    tmp = tempfile.mkdtemp(prefix="pyzwebkitgtk-cli-")
+                    root = os.path.join(tmp, "root")
+                    os.mkdir(root)
             else:
                 path = os.path.realpath(args.input)
                 if not os.path.isfile(path):
@@ -172,7 +195,7 @@ def main(argv=None) -> int:
                         max_pages=args.max_pages)
         out = args.output
         if out == "-":
-            tmp = tempfile.mkdtemp(prefix="pyzwebkitgtk-cli-")
+            tmp = tmp or tempfile.mkdtemp(prefix="pyzwebkitgtk-cli-")
             out = os.path.join(tmp, "out.pdf")
         with Renderer(policy, page_setup=setup, css_page_size=not args.ignore_css_page,
                       target_counter=False if args.no_target_counter else "auto",

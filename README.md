@@ -33,7 +33,8 @@ pyzwebkitgtk -s Letter -O landscape -T 15mm -B 15mm --ignore-css-page in.html ou
 
 Local files are served from a temporary HTTP server on 127.0.0.1 rooted at the
 file's directory (`--root` widens it); the document can load only from there,
-plus `--allow ORIGIN` (or anything with `--allow-any`). Run `pyzwebkitgtk -h`
+plus `--allow ORIGIN` (or anything with `--allow-any`). URL input is likewise
+limited to the URL's own origin plus `--allow`. Run `pyzwebkitgtk -h`
 for all options (JavaScript, ready message, timeout, page limit). Without a
 display it re-runs itself under `xvfb-run` when available. Exit status: 0 ok,
 1 render error, 2 usage error.
