@@ -134,15 +134,14 @@ class _RootHandler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         root = os.path.realpath(self.directory)
         path = self.translate_path(self.path)
-        if os.path.isdir(path):   # check the index file that would be served, not the dir
-            for index in ("index.html", "index.htm"):
-                if os.path.exists(os.path.join(path, index)):
-                    path = os.path.join(path, index)
-                    break
-        target = os.path.realpath(path)
-        if os.path.commonpath([root, target]) != root:
-            self.send_error(404)
-            return None
+        candidates = [path]
+        if os.path.isdir(path):   # every index file the base class might serve, not just the dir
+            names = getattr(self, "index_pages", ("index.html", "index.htm"))
+            candidates += [os.path.join(path, name) for name in names]
+        for candidate in candidates:
+            if os.path.commonpath([root, os.path.realpath(candidate)]) != root:
+                self.send_error(404)
+                return None
         return super().send_head()
 
 
