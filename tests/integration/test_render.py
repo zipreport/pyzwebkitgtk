@@ -254,12 +254,12 @@ class CliTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_cli(self, *argv, stdin=None):
+    def run_cli(self, *argv, stdin=None, cwd=None):
         import subprocess
         import sys
 
         return subprocess.run([sys.executable, "-m", "pyzwebkitgtk", *argv], input=stdin,
-                              capture_output=True, timeout=120)
+                              capture_output=True, timeout=120, cwd=cwd)
 
     def size_mm(self, data=None):
         reader = PdfReader(io.BytesIO(data) if data is not None else self.out)
@@ -294,6 +294,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.size_mm(), (210, 148))
 
+    def test_url_input_limited_to_its_origin(self):
+        with open(os.path.join(self.tmp.name, "cross.html"), "w", encoding="utf-8") as f:
+            f.write(f'<img src="{OTHER.origin}/linked.css?cli-url-blocked"><p>x</p>')
+        server = _Server(self.tmp.name)
+        try:
+            res = self.run_cli(f"{server.origin}/cross.html", self.out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(any("cli-url-blocked" in p for p in OTHER.requests))
+            res = self.run_cli("--allow-any", f"{server.origin}/cross.html", self.out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(any("cli-url-blocked" in p for p in OTHER.requests))
+        finally:
+            server.close()
+
     def test_utf8_without_meta_charset(self):
         res = self.run_cli(os.path.join(FIXTURES, "utf8_nometa.html"), self.out)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -308,6 +322,29 @@ class CliTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn(b"HTTP 404", res.stderr)
         self.assertFalse(os.path.exists(self.out))
+
+    def test_stdin_without_root_gets_no_local_files(self):
+        html = b'<iframe src="linked.css" width="600" height="100"></iframe>'
+        res = self.run_cli("-", self.out, stdin=html, cwd=FIXTURES)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("120mm", self.text())
+        res = self.run_cli("--root", FIXTURES, "-", self.out, stdin=html)   # positive control
+        self.assertIn("120mm", self.text())
+
+    def test_server_refuses_listings_and_symlink_escapes(self):
+        root = os.path.join(self.tmp.name, "root")
+        os.mkdir(root)
+        os.symlink("/etc/hostname", os.path.join(root, "escape.txt"))
+        with open("/etc/hostname", encoding="utf-8") as f:
+            secret = f.read().strip()
+        page = os.path.join(root, "page.html")
+        with open(page, "w", encoding="utf-8") as f:
+            f.write('<iframe src="escape.txt"></iframe><iframe src="./"></iframe><p>x</p>')
+        res = self.run_cli(page, self.out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        text = self.text()
+        self.assertNotIn(secret, text)
+        self.assertNotIn("page.html", text)       # no directory listing
 
     def test_only_served_root_is_reachable(self):
         html = f'<img src="{OTHER.origin}/linked.css?cli-blocked"><p>x</p>'.encode()

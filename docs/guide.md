@@ -327,7 +327,7 @@ pyzwebkitgtk [options] INPUT OUTPUT
 |---|---|
 | `page.html` | served from a temporary HTTP server on 127.0.0.1 rooted at the file's directory, so relative stylesheets, images, fonts and `url()` references work |
 | `http(s)://...` | loaded directly |
-| `-` | HTML read from stdin; relative URLs resolve against `--root` (default: the current directory) |
+| `-` | HTML read from stdin; relative URLs resolve against `--root`; without `--root` no local files are served |
 
 OUTPUT is a PDF path or `-` for stdout.
 
@@ -339,7 +339,7 @@ OUTPUT is a PDF path or `-` for stdout.
 | `--ignore-css-page` | use these page options even where the document's `@page` sets size/margins |
 | `--root DIR` | directory served for a local or stdin INPUT; files outside it (`../shared.css`) need a wider root |
 | `--allow ORIGIN` | also allow loads from this origin (repeatable), e.g. `https://fonts.gstatic.com` |
-| `--allow-any` | no origin filter at all |
+| `--allow-any` | no origin filter at all (needed for pages that pull assets from other hosts, unless each is listed with `--allow`) |
 | `--enable-javascript` | run page scripts |
 | `--ready-message NAME` | wait for `window.webkit.messageHandlers.NAME.postMessage()` (implies JavaScript) |
 | `--no-target-counter` | do not resolve `target-counter(attr(href), page)` |
@@ -350,9 +350,12 @@ OUTPUT is a PDF path or `-` for stdout.
 
 For local and stdin input, the document may load only from the served root
 (plus `--allow` origins), so a template cannot pull in remote trackers or reach
-internal hosts by accident. For URL input there is no filter unless `--allow`
-is given; then the URL's own origin must be one of them.
-
+internal hosts by accident. URL input likewise may load only from the URL's
+own origin plus `--allow` origins. The server never lists directories and returns 404
+for symlinks that resolve outside the root. It listens on 127.0.0.1 only for
+the duration of the run; on a shared multi-user host, other local users could
+request files under the root during that window, so keep the root to the
+document's own assets. 
 Documents without a declared charset are read as UTF-8. Without `DISPLAY` or
 `WAYLAND_DISPLAY`, the command re-runs itself under `xvfb-run -a` when it is
 installed. Exit status: 0 success, 1 render error (load failure, HTTP error,
