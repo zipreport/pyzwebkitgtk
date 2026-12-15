@@ -4,9 +4,8 @@
 
 ## Bundled
 
-| Component | Where | License | License text |
-|---|---|---|---|
-| Paged.js v0.4.3 | `src/pyzwebkitgtk/vendor/paged.polyfill.js` | MIT, Copyright (c) 2018 Adam Hyde | `src/pyzwebkitgtk/vendor/LICENSE.pagedjs.txt` (also included in wheels) |
+There are no bundled third-party code assets in `pyzwebkitgtk`; the package
+contains only the project's own Python code (LGPL-2.1-or-later).
 
 ## System dependencies (not bundled)
 

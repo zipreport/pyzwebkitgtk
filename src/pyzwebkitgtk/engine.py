@@ -336,34 +336,8 @@ def parse_page_orientation(html_path):
 
 
 SERVE_SCHEME = "webprint"
-VENDOR_PREFIX = "_webprint/"
-VENDOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
-# sha256 of vendor/paged.polyfill.js; guards against an unexpected/modified
-# vendored script being injected into every page under --paged.
 _RENDER_LOCK = threading.Lock()
 
-PAGED_JS_SHA256 = "f59f361802416c770d549a647958649af2cf6601999924bc00e4f507dad5269f"
-
-
-def _paged_source():
-    _verify_vendor()
-    with open(os.path.join(VENDOR_DIR, "paged.polyfill.js"), "r", encoding="utf-8") as f:
-        return f.read()
-
-
-def _verify_vendor():
-    import hashlib
-    path = os.path.join(VENDOR_DIR, "paged.polyfill.js")
-    try:
-        with open(path, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
-    except OSError:
-        raise RenderError(f"vendored Paged.js missing at {path}") from None
-    if digest != PAGED_JS_SHA256:
-        raise RenderError(
-            "vendored paged.polyfill.js does not match the pinned hash "
-            f"({digest}); refusing to inject it")
-_WEBPRINT_READY = "webprintReady"
 MIME = mimetypes.MimeTypes()
 for _ext, _t in {".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf",
                  ".otf": "font/otf", ".svg": "image/svg+xml", ".webp": "image/webp",
@@ -394,15 +368,14 @@ class RenderError(RuntimeError):
 
 class RenderResult:
     __slots__ = ("path", "bytes", "load_s", "print_s", "total_s", "pages",
-                 "rss_mb", "hwm_mb", "blocked_assets", "paged_ready")
+                 "rss_mb", "hwm_mb", "blocked_assets")
 
     def __init__(self, path, nbytes, load_s, print_s, total_s, pages, rss_mb=None,
-                 hwm_mb=None, blocked_assets=0, paged_ready=False):
+                 hwm_mb=None, blocked_assets=0):
         self.path, self.bytes = path, nbytes
         self.load_s, self.print_s, self.total_s = load_s, print_s, total_s
         self.pages, self.rss_mb, self.hwm_mb = pages, rss_mb, hwm_mb
         self.blocked_assets = blocked_assets
-        self.paged_ready = paged_ready
 
     def as_dict(self):
         d = {"path": self.path, "bytes": self.bytes, "load_s": round(self.load_s, 4),
@@ -437,8 +410,7 @@ class WebKitSession:
     _scheme_installed = False
     _active = None
 
-    def __init__(self, policy=None, user_agent=None, bundle_root=None, ready_message=None,
-                 paged=False):
+    def __init__(self, policy=None, user_agent=None, bundle_root=None, ready_message=None):
         self.policy = policy or SecurityPolicy()
         self.user_agent = user_agent
         # An explicit bundle_root is fixed for the session; otherwise it is
@@ -456,8 +428,7 @@ class WebKitSession:
             self._target_pages_file = os.path.join(pages_dir, "pages.txt")
             os.environ["WEBPRINT_TARGET_PAGES_FILE"] = self._target_pages_file
             self._owns_pages_dir = True
-        self.paged = paged
-        self.ready_message = ready_message or (_WEBPRINT_READY if paged else None)
+        self.ready_message = ready_message
         self._win = None
         self._web = None
         self._ctx = None
@@ -466,7 +437,6 @@ class WebKitSession:
         self.blocked_assets = 0
         self._extra_style = ""
         self._measure_only = False
-        self._ready_received = False
         self.served_bytes = 0
         self._budget_exceeded = False
         self._main_rel = None
@@ -484,7 +454,6 @@ class WebKitSession:
         return session._serve(request, *args)
 
     def _on_ready(self, ucm, result):
-        self._ready_received = True
         if callable(self._start_print):
             self._start_print()
 
@@ -492,8 +461,6 @@ class WebKitSession:
     def _ensure(self):
         if self._web is not None:
             return
-        if self.paged:
-            _verify_vendor()
         # WebKitGTK 6.0: custom schemes live on the (default) WebContext; the
         # per-view isolation comes from an ephemeral NetworkSession.
         ctx = WebKit2.WebContext.get_default()
@@ -505,23 +472,10 @@ class WebKitSession:
         session = WebKit2.NetworkSession.new_ephemeral()
         self._web = WebKit2.WebView(settings=self._settings(), network_session=session)
         self._web.connect("decide-policy", self._on_decide_policy)
-        if (self.ready_message and self.policy.js) or self.paged:
+        if self.ready_message and self.policy.js:
             ucm = self._web.get_user_content_manager()
-            if self.ready_message and self.policy.js:
-                ucm.register_script_message_handler(self.ready_message)
-                ucm.connect(f"script-message-received::{self.ready_message}", self._on_ready)
-            if self.paged and self.ready_message:
-                # Inject via the user content manager so a page CSP cannot
-                # block the polyfill (unlike an inline <script>).
-                config = (
-                    "window.PagedConfig={auto:true,after:function(){try{"
-                    f"window.webkit.messageHandlers.{self.ready_message}.postMessage('ready')"
-                    "}catch(e){}}};")
-                for source in (config, _paged_source()):
-                    ucm.add_script(WebKit2.UserScript.new(
-                        source,
-                        WebKit2.UserContentInjectedFrames.TOP_FRAME,
-                        WebKit2.UserScriptInjectionTime.END, None, None))
+            ucm.register_script_message_handler(self.ready_message)
+            ucm.connect(f"script-message-received::{self.ready_message}", self._on_ready)
         self._win = Gtk.Window()
         self._win.set_child(self._web)
         self._win.set_default_size(1024, 768)
@@ -553,7 +507,7 @@ class WebKitSession:
         request.finish(Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(b"")), 0, mime)
 
     def _inject(self, data):
-        """Inject the Paged.js polyfill (when paged) and engine-generated CSS.
+        """Inject engine-generated CSS.
 
         The engine CSS (target-counter overrides) is appended *after* author
         rules so equal-specificity overrides win, and never before the doctype.
@@ -584,11 +538,10 @@ class WebKitSession:
             if n:
                 s = marked
                 changed = True
-        if not self.paged:
-            normalized = _strip_inline_multicol_heights(s)
-            if normalized != s:
-                s = normalized
-                changed = True
+        normalized = _strip_inline_multicol_heights(s)
+        if normalized != s:
+            s = normalized
+            changed = True
         if self._extra_style:
             style = f"<style>{self._extra_style}</style>"
             for tag in (r"</head\s*>", r"</body\s*>"):
@@ -602,7 +555,7 @@ class WebKitSession:
             return data
         return s.encode(charset, "replace")
 
-    def _serve_file(self, request, root, rel, inject=False, exempt_budget=False):
+    def _serve_file(self, request, root, rel, inject=False):
         target = os.path.realpath(os.path.join(root, rel))
         if target != root and not target.startswith(root + os.sep):
             self.blocked_assets += 1                       # path traversal
@@ -619,7 +572,7 @@ class WebKitSession:
             self.blocked_assets += 1                       # oversized asset
             self._empty(request)
             return
-        if not exempt_budget and self.served_bytes + size > self.policy.max_total_bytes:
+        if self.served_bytes + size > self.policy.max_total_bytes:
             self.blocked_assets += 1                       # aggregate budget
             self._budget_exceeded = True
             self._empty(request)
@@ -633,11 +586,8 @@ class WebKitSession:
         request.finish(Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data)), len(data), mime)
 
     def _serve(self, request, *_):
-        """Serve bundle files, or vendored engine assets under ``_webprint/``."""
+        """Serve bundle files."""
         rel = (request.get_path() or "").lstrip("/")
-        if rel.startswith(VENDOR_PREFIX):
-            return self._serve_file(request, os.path.realpath(VENDOR_DIR),
-                                    rel[len(VENDOR_PREFIX):], exempt_budget=True)
         if self._main_uri_name and rel == self._main_uri_name and self._main_path:
             return self._serve_file(request, os.path.dirname(self._main_path),
                                     os.path.basename(self._main_path),
@@ -675,12 +625,12 @@ class WebKitSession:
         two-pass render: resolve the id -> page map, then inject per-anchor
         content overrides (WebKit cannot resolve it in layout)."""
         deadline = time.monotonic() + timeout
-        # Paged.js handles fragmentation itself; only normalise the native path.
+        # In paged media a multi-column box should fragment when its content
+        # does not fit; neutralise fixed heights on the native path.
         multicol_style = ""
-        if not self.paged:
-            css = _load_print_css(html_path)
-            if css:
-                multicol_style = _multicol_height_overrides(css)
+        css = _load_print_css(html_path)
+        if css:
+            multicol_style = _multicol_height_overrides(css)
         self._extra_style = multicol_style
         if not base_uri:
             try:
@@ -770,7 +720,6 @@ class WebKitSession:
         if os.path.exists(out_pdf):
             os.remove(out_pdf)
         self.blocked_assets = 0
-        self._ready_received = False
         self.served_bytes = 0
         self._budget_exceeded = False
 
@@ -835,7 +784,7 @@ class WebKitSession:
             if event != WebKit2.LoadEvent.FINISHED:
                 return
             if self.ready_message and self.policy.js:
-                # wait for the page (e.g. Paged.js) to signal completion
+                # wait for the page to signal completion
                 if st["fb_tid"] is not None:
                     GLib.source_remove(st["fb_tid"])
                 st["fb_tid"] = GLib.timeout_add_seconds(
@@ -914,8 +863,7 @@ class WebKitSession:
         print_s = (total - load_s) if st["t_load"] else 0.0
         return RenderResult(out_pdf, os.path.getsize(out_pdf), load_s, print_s,
                             total, pages, rss, hwm,
-                            blocked_assets=self.blocked_assets,
-                            paged_ready=self._ready_received)
+                            blocked_assets=self.blocked_assets)
 
     def _print_loaded(self, out_pdf, page_size, margin_mm, orientation, dpi,
                       timeout, extra_css=""):
@@ -1035,8 +983,7 @@ class WebKitSession:
         rss, hwm = process_rss_mb()
         return RenderResult(out_pdf, os.path.getsize(out_pdf), 0.0, total, total,
                             pages, rss, hwm,
-                            blocked_assets=self.blocked_assets,
-                            paged_ready=self._ready_received)
+                            blocked_assets=self.blocked_assets)
 
     @staticmethod
     def _page_setup(page_size, margins, orientation=None):
@@ -1098,17 +1045,14 @@ class WebKitEngine:
 
     def __init__(self, js=False, timeout=60, base_uri=None, page_size=None,
                  margin_mm=None, user_agent=None, policy=None, bundle_root=None, dpi=None,
-                 ready_message=None, paged=False):
+                 ready_message=None):
         self.timeout = timeout
-        self.paged = paged
         self.ready_message = ready_message
         self.base_uri = base_uri
         self.page_size = page_size
         self.margin_mm = margin_mm
         self.user_agent = user_agent
-        self.policy = policy or SecurityPolicy(js=js or paged)
-        if paged:
-            self.policy.js = True               # Paged.js requires JS
+        self.policy = policy or SecurityPolicy(js=js)
         self.bundle_root = bundle_root
         self.dpi = dpi
         self._session = None
@@ -1117,7 +1061,7 @@ class WebKitEngine:
         if self._session is None:
             self._session = WebKitSession(policy=self.policy, user_agent=self.user_agent,
                                           bundle_root=self.bundle_root,
-                                          ready_message=self.ready_message, paged=self.paged)
+                                          ready_message=self.ready_message)
         return self._session.render(html_path, out_pdf, base_uri=self.base_uri,
                                     page_size=self.page_size, margin_mm=self.margin_mm,
                                     timeout=timeout or self.timeout, dpi=self.dpi)

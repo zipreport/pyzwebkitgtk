@@ -2,14 +2,14 @@
 
 ``pyzwebkitgtk`` wraps the ZWebKitGTK library fork (patched WebKitGTK 6.0)
 with a headless HTML/CSS -> PDF print engine, warm sessions, a security
-policy for untrusted documents, Paged.js compatibility mode and a two-pass
-``target-counter()`` helper.
+policy for untrusted documents, optional JS/ready-message support and a
+two-pass ``target-counter()`` helper.
 
 The WebKitGTK code itself lives in the separate ``zipreport/zwebkitgtk``
 repository; this project only provides the Python binding layer.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from . import target_counter  # noqa: E402
 

@@ -13,9 +13,8 @@ map, footnotes, vertical writing).
 
 | Path | Contents |
 |---|---|
-| `src/pyzwebkitgtk/engine.py` | headless WebKitGTK print engine, warm sessions, security policy, Paged.js compatibility mode, target-counter two-pass |
+| `src/pyzwebkitgtk/engine.py` | headless WebKitGTK print engine, warm sessions, security policy, JS/ready-message support, target-counter two-pass |
 | `src/pyzwebkitgtk/target_counter.py` | two-pass `target-counter(attr(href), page)` page-map helpers |
-| `src/pyzwebkitgtk/vendor/paged.polyfill.js` | pinned Paged.js asset for `--paged` compatibility mode |
 | `scripts/setup-runtime.sh` | stages ZWebKitGTK helper processes/injected bundle and runtime packages inside a build container |
 | `tests/` | binding/unit tests |
 
@@ -41,8 +40,8 @@ print(result.pages, f"{result.total_s * 1000:.0f} ms")
 
 For batch workloads, reuse one `WebKitSession` (the warm-worker building block)
 or use `WebKitEngine` repeatedly; sessions are thread-safe via the engine's
-render lock. `WebKitEngine(paged=True)` enables the vendored Paged.js
-compatibility mode.
+render lock. JavaScript and a page-ready signal are opt-in (`js=True` with
+`ready_message=...`); the bindings do not bundle a pagination polyfill.
 
 ## Runtime setup in a container
 
@@ -64,7 +63,7 @@ prepared for PyPI publishing via `.github/workflows/publish.yml` (package name
 
 ```sh
 # from a release wheel
-pip install pyzwebkitgtk-0.1.0-py3-none-any.whl
+pip install pyzwebkitgtk-0.2.0-py3-none-any.whl
 # or editable from a checkout
 pip install -e .
 python -m unittest discover -s tests -v
@@ -81,12 +80,9 @@ and packaging tests work without a GTK/WebKit runtime.
 
 ## License
 
-LGPL-2.1-or-later (same as the WebPrint engine); see `LICENSE`. The vendored
-Paged.js asset is MIT-licensed, Copyright (c) 2018 Adam Hyde; the full notice is
-in `src/pyzwebkitgtk/vendor/LICENSE.pagedjs.txt` and shipped in the wheel, and
-summarized in `THIRD_PARTY_NOTICES.md`. ZWebKitGTK itself is LGPL-2.1-or-later /
-BSD-2-Clause; see `zipreport/zwebkitgtk` for the library notices and
-corresponding source.
+LGPL-2.1-or-later (same as the WebPrint engine); see `LICENSE` and
+`THIRD_PARTY_NOTICES.md`. ZWebKitGTK itself is LGPL-2.1-or-later / BSD-2-Clause;
+see `zipreport/zwebkitgtk` for the library notices and corresponding source.
 
 For CSS Paged Media features/gaps see `zipreport/zwebkitgtk`'s
 [`PAGED_MEDIA.md`](https://github.com/zipreport/zwebkitgtk/blob/master/PAGED_MEDIA.md).

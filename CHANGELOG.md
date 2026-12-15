@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 — 2026-12-15
+
+- Remove the Paged.js compatibility mode and vendored Paged.js asset
+  (`paged=True`, `paged_ready`, `--paged`); the bindings target ZWebKitGTK's
+  native CSS Paged Media implementation only. Generic `js=True` and
+  `ready_message=...` support remain for documents that signal readiness.
+- Breaking API change: callers must remove the `paged` argument and the
+  `paged_ready` result field; Paged.js is no longer part of this package.
+
 ## 0.1.0 — 2026-12-14
 
 - Initial Python bindings for ZWebKitGTK (WebKitGTK 6.0, paged-media fork):

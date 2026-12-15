@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyzwebkitgtk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python bindings for ZWebKitGTK (headless WebKitGTK 6.0 HTML/CSS -> PDF engine)"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "LGPL-2.1-or-later" }
+license = "LGPL-2.1-or-later"
+license-files = ["LICENSE"]
 authors = [{ name = "Joao Pinheiro", email = "jpinheiro@blackshield.pt" }]
 keywords = ["webkitgtk", "zwebkitgtk", "paged-media", "css", "pdf", "printing", "footnotes"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: GNU Lesser General Public License v2 or later (LGPLv2+)",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -38,6 +38,3 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-pyzwebkitgtk = ["vendor/*"]
