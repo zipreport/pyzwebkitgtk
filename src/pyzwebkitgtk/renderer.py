@@ -92,6 +92,7 @@ class Renderer:
         self._window = None
         self._ucm = None
         self._job = None
+        self._resetting = False
 
     # -- public API ------------------------------------------------------
     def render_url(self, url: str, out: str | os.PathLike, *,
@@ -128,28 +129,30 @@ class Renderer:
         deadline = time.monotonic() + self.policy.timeout
         started = time.perf_counter()
         view = self._ensure_view()
-        self._load(view, start_load, deadline)
-        loaded = time.perf_counter()
-
-        if self.target_counter is not False and html_text is None:
-            html_text = self._main_resource_text(view, deadline)
-        two_pass = bool(html_text) and (self.target_counter is True or
-                                        target_counter.uses_target_counter(html_text))
-        options = {"page_setup": page_setup or self.page_setup,
-                   "css_page_size": self.css_page_size, "dpi": self.dpi}
         try:
-            if two_pass:
-                self._print_two_pass(view, out, html_text, options, deadline)
-            else:
-                print_to_pdf(view, out, timeout=_remaining(deadline), **options)
-        except PrintTimeout as exc:
-            self._discard_view()
-            raise RenderError(f"timeout after {self.policy.timeout}s") from exc
-        except PrintError as exc:
-            self._discard_view()
-            raise RenderError(str(exc)) from exc
+            self._load(view, start_load, deadline)
+            loaded = time.perf_counter()
+
+            if self.target_counter is not False and html_text is None:
+                html_text = self._main_resource_text(view, deadline)
+            two_pass = bool(html_text) and (self.target_counter is True or
+                                            target_counter.uses_target_counter(html_text))
+            options = {"page_setup": page_setup or self.page_setup,
+                       "css_page_size": self.css_page_size, "dpi": self.dpi}
+            try:
+                if two_pass:
+                    self._print_two_pass(view, out, html_text, options, deadline)
+                else:
+                    print_to_pdf(view, out, timeout=_remaining(deadline), **options)
+            except PrintTimeout as exc:
+                self._discard_view()
+                raise RenderError(f"timeout after {self.policy.timeout}s") from exc
+            except PrintError as exc:
+                self._discard_view()
+                raise RenderError(str(exc)) from exc
         finally:
             self._job = None
+            self._blank()
 
         pages = count_pages(out) if _have_pypdf() else None
         if self.policy.max_pages and pages is not None and pages > self.policy.max_pages:
@@ -363,7 +366,10 @@ class Renderer:
 
     def _decide_policy(self, _view, decision, decision_type):
         WebKit = self._rt.WebKit
-        if decision_type == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION:
+        if decision_type == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION or (
+                decision_type == WebKit.PolicyDecisionType.NAVIGATION_ACTION
+                and self._job is None and not self._resetting):
+            # No windows, and no navigation at all between jobs.
             decision.ignore()
             return True
         if decision_type == WebKit.PolicyDecisionType.RESPONSE:
@@ -376,6 +382,36 @@ class Renderer:
                 decision.ignore()
                 return True
         return False
+
+    def _blank(self):
+        """Replace the finished document with about:blank, so nothing from it
+        (scripts, timers, meta refresh) runs between jobs or into the next one."""
+        view = self._view
+        if view is None:
+            return
+        rt = self._rt
+        loop = rt.GLib.MainLoop()
+        done = []
+
+        def on_changed(_view, event):
+            if event == rt.WebKit.LoadEvent.FINISHED:
+                done.append(True)
+                loop.quit()
+
+        handler = view.connect("load-changed", on_changed)
+        timer = rt.GLib.timeout_add(5000, loop.quit)
+        self._resetting = True
+        try:
+            view.load_uri("about:blank")
+            if not done:
+                loop.run()
+        finally:
+            self._resetting = False
+            view.disconnect(handler)
+            if done:
+                rt.GLib.source_remove(timer)
+        if not done:
+            self._discard_view()
 
     def _discard_view(self):
         """Kill the web process and drop the view; the next render builds a new one."""
@@ -405,19 +441,35 @@ def origin_filter_rules(origins: Iterable[str]) -> list[dict]:
     for origin in origins:
         parts = urlsplit(origin)
         if parts.scheme == "file":
-            allowed.append(r"^file:")
+            # A local directory, e.g. file:///srv/docs/ (never the whole filesystem).
+            path = parts.path
+            if parts.netloc or not path.startswith("/") or not path.endswith("/") or path == "/" \
+                    or not _FILE_PATH.fullmatch(path) or "/../" in path or "/./" in path:
+                raise ValueError(f"file origins must be an absolute directory URL "
+                                 f"like file:///srv/docs/: {origin!r}")
+            allowed.append("^file://" + re.sub(r"([.+?*()\[\]{}|^$\\])", r"\\\1", path))
             continue
-        if parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/"):
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/") \
+                or parts.query or parts.fragment or parts.username or parts.password:
             raise ValueError(f"not an origin (scheme://host[:port]): {origin!r}")
-        host = parts.hostname.replace(".", r"\.")
-        if ":" in host:                                  # IPv6 literal
+        host = parts.hostname
+        if _IPV6.fullmatch(host) and ":" in host:
             host = rf"\[{host}\]"
+        elif _HOST.fullmatch(host):
+            host = host.replace(".", r"\.")
+        else:
+            raise ValueError(f"invalid host in origin: {origin!r}")
         default_port = {"http": 80, "https": 443}[parts.scheme]
         port = f":{parts.port}" if parts.port and parts.port != default_port else ""
         allowed.append(f"^{parts.scheme}://{host}{port}/")
     rules += [{"trigger": {"url-filter": a}, "action": {"type": "ignore-previous-rules"}}
               for a in allowed]
     return rules
+
+
+_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
+_IPV6 = re.compile(r"[0-9a-f:.]+")
+_FILE_PATH = re.compile(r"[A-Za-z0-9._~/-]+")
 
 
 def decode_html(data: bytes, charset: str | None = None) -> str:
