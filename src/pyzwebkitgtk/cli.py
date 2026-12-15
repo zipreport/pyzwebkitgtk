@@ -133,7 +133,13 @@ class _RootHandler(http.server.SimpleHTTPRequestHandler):
 
     def send_head(self):
         root = os.path.realpath(self.directory)
-        target = os.path.realpath(self.translate_path(self.path))
+        path = self.translate_path(self.path)
+        if os.path.isdir(path):   # check the index file that would be served, not the dir
+            for index in ("index.html", "index.htm"):
+                if os.path.exists(os.path.join(path, index)):
+                    path = os.path.join(path, index)
+                    break
+        target = os.path.realpath(path)
         if os.path.commonpath([root, target]) != root:
             self.send_error(404)
             return None
