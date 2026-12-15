@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-15
 
 Breaking redesign as generic bindings; requires ZWebKitGTK 2.54.5-r3 or later
 (the `zwebkit-*` print settings).
