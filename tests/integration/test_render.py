@@ -127,6 +127,34 @@ class RenderTests(unittest.TestCase):
         self.assertIn("original document", self.texts()[0])
         self.assertEqual(self.sizes_mm(), [(210, 297)])
 
+    def _spin(self, ms):
+        rt = load()
+        loop = rt.GLib.MainLoop()
+        rt.GLib.timeout_add(ms, loop.quit)
+        loop.run()
+
+    def test_finished_document_cannot_navigate_between_jobs(self):
+        with Renderer(Policy(javascript=True), ready_message="ready") as r:
+            r.render_url(f"{SERVER.origin}/late_nav.html", self.out)
+            self._spin(1500)
+        with Renderer() as r:
+            r.render_url(f"{SERVER.origin}/late_refresh.html", self.out)
+            self._spin(2000)
+            r.render_url(f"{SERVER.origin}/landscape.html", self.out)
+        self.assertEqual([p for p in SERVER.requests if "hijack" in p], [])
+
+    def test_local_files_not_readable_from_http_or_html_documents(self):
+        with open("/etc/hostname", encoding="utf-8") as f:
+            secret = f.read().strip()
+        with Renderer() as r:
+            r.render_url(f"{SERVER.origin}/local_file.html", self.out)
+            self.assertNotIn(secret, " ".join(self.texts()))
+            html = open(os.path.join(FIXTURES, "local_file.html"), encoding="utf-8").read()
+            r.render_html(html, self.out)
+            self.assertNotIn(secret, " ".join(self.texts()))
+            r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+            self.assertNotIn(secret, " ".join(self.texts()))
+
     def test_iframes_render(self):
         self.render("iframe.html")
         self.assertIn("inside frame", self.texts()[0])

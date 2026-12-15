@@ -45,11 +45,12 @@ class RendererOptionTests(unittest.TestCase):
 
 class FilterRuleTests(unittest.TestCase):
     def test_rules(self):
-        rules = origin_filter_rules(["http://reports.local:8080", "https://cdn.example:443/", "file://"])
+        rules = origin_filter_rules(["http://Reports.local:8080", "https://cdn.example:443/",
+                                     "file:///srv/my.docs/"])
         self.assertEqual(rules[0], {"trigger": {"url-filter": ".*"}, "action": {"type": "block"}})
         allowed = [r["trigger"]["url-filter"] for r in rules[1:]]
         self.assertEqual(allowed, ["^data:", "^blob:", "^about:", r"^http://reports\.local:8080/",
-                                   r"^https://cdn\.example/", "^file:"])
+                                   r"^https://cdn\.example/", r"^file:///srv/my\.docs/"])
         self.assertTrue(all(r["action"]["type"] == "ignore-previous-rules" for r in rules[1:]))
         json.dumps(rules)
 
@@ -58,7 +59,8 @@ class FilterRuleTests(unittest.TestCase):
                          r"^http://\[::1\]:8080/")
 
     def test_rejects_non_origins(self):
-        for bad in ("ftp://x", "http://x/path", "reports:8080"):
+        for bad in ("ftp://x", "http://x/path", "reports:8080", "http://a*b", "http://x?q",
+                    "http://u@x", "file://", "file:///", "file:///etc", "file:///a/../b/"):
             with self.assertRaises(ValueError, msg=bad):
                 origin_filter_rules([bad])
 
