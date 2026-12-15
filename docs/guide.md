@@ -1,0 +1,314 @@
+# pyzwebkitgtk guide
+
+This guide explains how the bindings work and how to use them in a print
+service or in your own GTK application. The function-level reference is in
+[`api.md`](api.md); runnable programs are in [`../examples`](../examples).
+
+## Contents
+
+1. [Concepts](#1-concepts)
+2. [Runtime setup](#2-runtime-setup)
+3. [Rendering documents](#3-rendering-documents)
+4. [Page geometry](#4-page-geometry)
+5. [Cross-references: `target-counter()`](#5-cross-references-target-counter)
+6. [JavaScript and the ready message](#6-javascript-and-the-ready-message)
+7. [Security model](#7-security-model)
+8. [Errors, timeouts and recovery](#8-errors-timeouts-and-recovery)
+9. [Threads, processes and throughput](#9-threads-processes-and-throughput)
+10. [Using your own WebView](#10-using-your-own-webview)
+11. [Testing](#11-testing)
+
+## 1. Concepts
+
+**ZWebKitGTK** is a fork of WebKitGTK 6.0 whose print path implements CSS
+Paged Media natively: `@page` rules with margin boxes, running content,
+`counter(page)`/`counter(pages)`, footnotes and vertical writing. It also
+exposes a few print settings (`zwebkit-*`) that embedders use to drive
+fork-only features.
+
+**pyzwebkitgtk** sits on top in two layers:
+
+| Layer | Module | What it gives you |
+|---|---|---|
+| Runtime + printing | `runtime`, `printing`, `page` | the fork's GI namespaces (`load()`), `print_to_pdf()` for any `WebKit.WebView`, `PageSetup` |
+| Print engine | `renderer` | `Renderer`: a warm, locked-down WebView that turns URLs or HTML strings into PDFs, with `Policy` limits |
+
+Importing `pyzwebkitgtk` does not import GI. The runtime is loaded on first
+use, so pure helpers and tests run on machines without WebKitGTK.
+
+## 2. Runtime setup
+
+You need:
+
+- a ZWebKitGTK build or install that includes the `zwebkit-*` print settings
+  (fork patch 0070 or later). Stock WebKitGTK ignores them: PDFs still render,
+  but CSS page sizes are not applied and target-counter fails with "the web
+  process wrote no page map";
+- PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`);
+- a display. On servers use `xvfb-run -a python3 app.py`;
+- optionally `pypdf` (`pip install 'pyzwebkitgtk[pdf]'`) for page counts and
+  `Policy.max_pages`.
+
+An installed ZWebKitGTK is found like any typelib. For an uninstalled build
+tree, point GI, the loader and WebKit at it:
+
+```sh
+BUILD=/path/to/zwebkitgtk/build254
+export GI_TYPELIB_PATH=$BUILD:/usr/lib/x86_64-linux-gnu/girepository-1.0
+export LD_LIBRARY_PATH=$BUILD/lib
+export WEBKIT_EXEC_PATH=$BUILD/bin
+export WEBKIT_INJECTED_BUNDLE_PATH=$BUILD/lib
+```
+
+Check the setup:
+
+```python
+import pyzwebkitgtk
+print(pyzwebkitgtk.webkit_version())   # e.g. (2, 54, 5); raises RuntimeUnavailable if missing
+```
+
+In containers, WebKit's bubblewrap sandbox needs user and network namespaces
+(for Docker: `--security-opt seccomp=unconfined --security-opt
+apparmor=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN`). If you cannot
+grant them, `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` turns the sandbox off;
+the container then has to provide the isolation.
+
+## 3. Rendering documents
+
+```python
+from pyzwebkitgtk import Renderer
+
+with Renderer() as r:
+    r.render_url("http://reports:8080/invoice/42", "invoice.pdf")
+    r.render_html("<h1>Hello</h1>", "hello.pdf")
+    r.render_html(html, "report.pdf", base_uri="http://reports:8080/assets/")
+```
+
+- `render_url()` loads any URL WebKit can load. The usual setup is an HTTP
+  server you control that serves the document and its assets.
+- `render_html()` renders a string. Relative URLs (stylesheets, images, fonts)
+  resolve against `base_uri`; without one the document is `about:blank` and
+  can only use absolute or `data:` URLs.
+- Both return a `RenderResult` with the output path, page count (with `pypdf`)
+  and `load_s` / `print_s` / `total_s` timings.
+
+A `Renderer` keeps one WebView and its web process warm across calls; the
+first render pays for process startup, later ones do not. After every job the
+view is reset to `about:blank`, so nothing from one document survives into the
+next. Close the renderer (or use `with`) to release the view and its temp files.
+
+## 4. Page geometry
+
+The page size and margins of a PDF come from two places:
+
+1. the **job page setup**: `Renderer(page_setup=PageSetup(...))`, or per call
+   `render_url(..., page_setup=...)`. The default is `PageSetup()`: A4 with
+   GTK's default margins;
+2. the **document's CSS**: the fork reads the first page's `@page` rules,
+   resolved for print media (linked stylesheets and `@media print` included),
+   and overrides the job values that CSS sets. `size: auto` and `margin: auto`
+   keep the job values.
+
+```css
+@page { size: A5 landscape; margin: 12mm 15mm; }
+@page cover { size: 200mm 200mm; }
+body { page: cover; }            /* named page for the whole document */
+```
+
+Pass `css_page_size=False` to ignore the CSS and always use the `PageSetup`:
+
+```python
+from pyzwebkitgtk import PageSetup, Renderer
+
+letter = PageSetup(size="Letter", margins_mm=(20, 15, 20, 15))   # top, right, bottom, left
+with Renderer(page_setup=letter, css_page_size=False) as r:
+    r.render_url(url, "letter.pdf")
+```
+
+`PageSetup.size` accepts `A3`, `A4`, `A5`, `Letter`, `Legal` or
+`(width_mm, height_mm)`. In CSS, WebKit also knows `B4`, `B5`, `JIS-B4`,
+`JIS-B5` and `Ledger` (not `A6`).
+
+Limits, all from the fork:
+
+- geometry is one value per job: the first page decides. Named pages on
+  elements change margin boxes, not paper size;
+- page or content-box dimensions outside 1in–200in are ignored (the job
+  setup is used);
+- CSS geometry is applied in the web process. PDFs get it; a physical printer
+  job through the print dialog keeps the paper chosen in the dialog.
+
+See ZWebKitGTK's
+[`PAGED_MEDIA.md`](https://github.com/zipreport/zwebkitgtk/blob/master/PAGED_MEDIA.md)
+for margin boxes, running content, footnotes and their gaps.
+
+## 5. Cross-references: `target-counter()`
+
+WebKit does not resolve `target-counter(attr(href), page)` during layout. The
+renderer resolves the common table-of-contents pattern in two prints:
+
+1. a **measure pass** paginates without painting and has the fork write an
+   `element-id page` map to a temp file;
+2. the renderer adds a user style sheet that replaces each
+   `target-counter(attr(href), page)` with the page number, only on the
+   selectors that used it, then prints the already-loaded page again.
+
+```css
+.toc a::after { content: " p. " target-counter(attr(href), page); }
+```
+
+```html
+<ul class="toc"><li><a href="#costs">Costs</a></li></ul>
+...
+<section id="costs">...</section>
+```
+
+`Renderer(target_counter=...)` controls it: `"auto"` (default) runs the two
+passes when the document's HTML contains `target-counter(attr(href), page)`;
+`True` always runs them; `False` never does.
+
+Supported: rules in the document's `<style>` blocks whose selector ends in
+`::after` / `::before` (or `:after` / `:before`), on `<a href="#id">` links.
+Other text in the same `content` value is kept.
+
+Not supported: rules in linked stylesheets, conditions such as
+`@media screen` or CSS nesting around the rule (they are not evaluated),
+`leader()` (WebKit rejects the whole `content` declaration),
+`target-text()` / `target-counters()`, and targets inside margin boxes. The
+numbers come from the measure pass; if inserting them changes pagination (a
+TOC line wraps), they can be off by the shift.
+
+## 6. JavaScript and the ready message
+
+JavaScript is off by default. Turn it on for documents that build or
+paginate their content with scripts:
+
+```python
+from pyzwebkitgtk import Policy, Renderer
+
+with Renderer(Policy(javascript=True), ready_message="ready") as r:
+    r.render_url(url, "chart.pdf")
+```
+
+With `ready_message`, the renderer waits after the load until the page posts
+to that message handler, and fails with a timeout if it never does:
+
+```js
+drawCharts().then(() => window.webkit.messageHandlers.ready.postMessage(true));
+```
+
+Without `ready_message`, printing starts when the load finishes. Messages
+from a previous document never count for the next one.
+
+## 7. Security model
+
+Defaults for every `Renderer`:
+
+| Control | Effect |
+|---|---|
+| JavaScript off | `Policy(javascript=False)`; WebGL, WebAudio, media, local storage and databases are always off |
+| Ephemeral network session | no cookies, cache or site data persisted, none shared with other renderers |
+| Navigation lock | once the requested document commits, new main-frame loads (links, scripts, meta refresh) are stopped; iframes load normally |
+| Between jobs | the view is reset to `about:blank` and every navigation is refused |
+| New windows, downloads | refused, including `Content-Disposition: attachment` responses |
+| HTTP errors | a main document with status >= 400 fails the render |
+| Timeouts | `Policy.timeout` covers load + print; on expiry the web process is killed |
+| WebKit sandbox | stays on; the renderer registers its temp directory with it |
+
+Network access is **not** restricted by default. For untrusted documents set
+an origin allow-list:
+
+```python
+policy = Policy(allowed_origins=("http://reports:8080", "https://fonts.example.com"))
+```
+
+It compiles to a WebKit content filter that blocks every load except those
+origins and `data:`, `blob:` and `about:` URLs. The document's own origin must
+be listed. Entries are `scheme://host[:port]`, or a local directory as
+`file:///srv/docs/` (never the whole filesystem). Even with a filter, restrict
+egress at the network level for untrusted input: a filter is
+defence in depth, not a firewall.
+
+Local files: documents loaded over HTTP or from a string without a base URI
+cannot read `file:` URLs (WebKit blocks it). Passing a `file:` URL or base URI
+is an explicit opt-in that gives the document read access to local files
+(unless an allow-list confines it to a directory).
+
+Resource limits: the bindings do not cap document or asset sizes. Your HTTP
+server decides what it serves; use `Policy.timeout` and `Policy.max_pages`
+for the rendering side.
+
+## 8. Errors, timeouts and recovery
+
+Everything that goes wrong with a document raises `RenderError`: load
+failures, HTTP errors, timeouts, web process crashes, page limit, missing
+page map. The message says which. No partial PDF is left behind.
+
+The renderer recovers by itself: after a timeout or crash it drops the view
+and builds a fresh one (and web process) on the next call. A long-running
+worker only needs to catch `RenderError` per job:
+
+```python
+for job in jobs:
+    try:
+        renderer.render_url(job.url, job.out)
+    except RenderError as exc:
+        report_failure(job, exc)
+```
+
+Programming errors stay distinct: `ValueError` for invalid options,
+`RuntimeError` when a renderer is used after `close()` or from another
+thread, `RuntimeUnavailable` when the runtime is missing.
+
+## 9. Threads, processes and throughput
+
+GTK and WebKit's UI side are single threaded. A `Renderer` must be used from
+the thread that created it; calls from other threads raise `RuntimeError`.
+Rendering runs nested GLib main loops, so do not call it from inside another
+GLib callback unless you know the loop re-entry is safe for your application.
+
+For parallelism, run several worker processes, each with its own renderer
+(one per CPU core is a good start). Recycle a renderer every few hundred jobs
+in long-running workers to bound memory growth;
+[`examples/batch.py`](../examples/batch.py) shows the pattern.
+
+## 10. Using your own WebView
+
+Skip the `Renderer` when you need your own UI or control flow (a browser or a
+preview tool). `load()` returns the fork's modules and
+`print_to_pdf()` prints any loaded view with the fork's paged-media features:
+
+```python
+from pyzwebkitgtk import PageSetup, load, print_to_pdf
+
+rt = load()
+view = rt.WebKit.WebView()
+window = rt.Gtk.Window()
+window.set_child(view)
+window.present()
+# ... load something, wait for WebKit.LoadEvent.FINISHED ...
+print_to_pdf(view, "page.pdf", page_setup=PageSetup(size="A4", margins_mm=15))
+```
+
+`print_to_pdf()` blocks until the PDF is written (running a nested main loop)
+and raises `PrintError` / `PrintTimeout`. WebKit cannot cancel a print, so on
+timeout it terminates the view's web process; reload before reusing the view.
+
+You configure security yourself in this mode (settings, network session,
+policies). For target-counter page maps (`measure_only=True,
+target_pages_file=...`), the file must be in a directory registered with
+`rt.WebKit.WebContext.get_default().add_path_to_sandbox(path, False)` before
+the first web process starts. [`examples/browser.py`](../examples/browser.py)
+is a complete small browser with a "Save as PDF" button.
+
+## 11. Testing
+
+```sh
+python -m unittest discover -s tests                # unit tests; integration tests skip without a runtime
+ZWEBKITGTK_BUILD=../zwebkitgtk/zwebkitgtk/build scripts/test-container.sh       # everything, in Docker
+WEBKIT_SANDBOX=0 scripts/test-container.sh -k toc   # without the sandbox, one test
+```
+
+The integration tests start local HTTP servers, render the fixtures in
+`tests/integration/fixtures` and inspect the PDFs with `pypdf` (page sizes,
+text, page counts).

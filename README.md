@@ -13,6 +13,15 @@ Two layers:
 | Runtime + printing | `load()`, `print_to_pdf()`, `PageSetup` | build your own browser/tool on `gi.repository.WebKit` and print any loaded `WebView` with the fork's paged-media features |
 | Print engine | `Renderer`, `Policy`, `RenderResult` | turn URLs or HTML strings into PDFs with a warm, locked-down WebView |
 
+## Documentation
+
+- [Guide](docs/guide.md): runtime setup, page geometry, target-counter,
+  JavaScript, security model, error handling, deployment
+- [API reference](docs/api.md)
+- [Examples](examples/README.md): quickstart, table of contents, batch worker,
+  untrusted documents, a minimal browser
+- [Changelog](CHANGELOG.md)
+
 ## Print engine
 
 ```python
@@ -36,8 +45,9 @@ with Renderer(policy) as r:
   CSS nesting around them are not evaluated.
 - **Security defaults**: JavaScript off, ephemeral network session, the main
   frame cannot navigate away from the requested document (iframes still load),
-  new windows and downloads are refused, HTTP error statuses (>= 400) fail the
-  render, and a timeout kills the web process. WebKit's bubblewrap sandbox stays
+  the view is reset to `about:blank` between jobs, new windows and downloads
+  are refused, HTTP error statuses (>= 400) fail the render, and a timeout
+  kills the web process. WebKit's bubblewrap sandbox stays
   on; the renderer registers its temp directory with it before the first web
   process starts. `Policy.allowed_origins` blocks every load outside the listed origins
   (plus `data:`/`blob:`/`about:`) with a WebKit content filter; without it,

@@ -23,6 +23,14 @@ Breaking redesign as generic bindings; requires a ZWebKitGTK release with the
   refused; HTTP statuses >= 400 fail the render; print timeouts terminate the
   web process (WebKit cannot cancel a print); the file printer is looked up by
   its translated GTK name; page maps work with WebKit's sandbox enabled.
+- Warm views are reset to `about:blank` after every job and refuse all
+  navigation between jobs, so a finished document's scripts or meta refresh
+  cannot load anything later.
+- `allowed_origins` validates hosts strictly and accepts local files only as a
+  directory (`file:///srv/docs/`), never the whole filesystem.
+- Documentation: `docs/guide.md` and `docs/api.md`; runnable examples in
+  `examples/` (quickstart, table of contents, batch worker, untrusted
+  documents, minimal browser).
 - Removed: `WebKitEngine`, `WebKitSession`, `SecurityPolicy`, `parse_page_css`,
   `parse_page_orientation`, `process_rss_mb`, the multicol height rewrite, the
   `pdfinfo` dependency and `scripts/setup-runtime.sh`. `pypdf` is the optional

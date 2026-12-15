@@ -1,0 +1,14 @@
+@page {
+  size: A4;
+  margin: 25mm 20mm;
+  @top-right { content: string(doc-title); font: 9pt sans-serif; color: #555; }
+  @bottom-center { content: "Page " counter(page) " of " counter(pages); font: 9pt sans-serif; }
+}
+body { font: 11pt/1.4 sans-serif; }
+h1 { string-set: doc-title content(); margin: 0; }
+.meta { color: #555; }
+table { width: 100%; border-collapse: collapse; margin-top: 10mm; }
+th, td { padding: 2mm 3mm; border-bottom: 0.3mm solid #ccc; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+thead { display: table-header-group; }
+tfoot td { font-weight: bold; border-bottom: none; }
