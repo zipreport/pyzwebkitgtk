@@ -1,14 +1,15 @@
 # Security policy
 
-`pyzwebkitgtk` binds the ZWebKitGTK library fork. Its default `SecurityPolicy`
-disables JavaScript, plugins, media, storage and persistence for untrusted
-documents, and confines document/assets to a bundle root with size/page/byte
-limits.
+`pyzwebkitgtk` binds the ZWebKitGTK library fork (`zipreport/zwebkitgtk`). Its
+`Renderer` prints documents with JavaScript off, an ephemeral network session
+cleared after every job, a main-frame navigation lock, no new windows or
+downloads, and an optional origin allow-list (`Policy.allowed_origins`). See
+`docs/guide.md` ("Security model") for what each control does and does not cover.
 
 ## Supported versions
 
-The current release (0.1.x) targeting ZWebKitGTK `2.54.5-r2` (or later `rN` on
-that line). Older binding/library versions are unsupported.
+The current release (0.3.x) with ZWebKitGTK `2.54.5-r3` or later on that line.
+Older binding/library versions are unsupported.
 
 ## Reporting a vulnerability
 
@@ -20,11 +21,16 @@ WebKit issues should also be reported through the upstream WebKit process.
 
 ## Hardening
 
-- Keep JavaScript disabled for untrusted input; use `paged=True` only for
-  trusted documents.
-- Render untrusted input under a network-isolated sandbox (e.g. bubblewrap
-  `--unshare-net`); WebKitGTK cannot block network itself.
-- Pin the ZWebKitGTK release/digest and stage matching helper processes and
-  injected bundle from the same build.
-- Treat PDF post-processing/external tools as separate attack surface.
+- Keep `Policy(javascript=False)` for untrusted input.
+- Set `Policy.allowed_origins` for untrusted documents; network access is not
+  restricted by default. For stronger isolation run the renderer in a network
+  namespace or container without network access.
+- With the `pyzwebkitgtk` command, keep `--root` to the document's own assets:
+  every non-dot file under it is readable by the document, and the 127.0.0.1
+  server is reachable by other local users while it runs.
+- Keep WebKit's bubblewrap sandbox on (the default).
+- Pin the ZWebKitGTK release and stage the helper processes and injected
+  bundle from the same build.
+- Treat PDF post-processing tools as separate attack surface.
+
 See `zipreport/zwebkitgtk` `SECURITY.md` for library-specific notes.

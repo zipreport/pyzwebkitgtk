@@ -42,7 +42,7 @@ use, so pure helpers and tests run on machines without WebKitGTK.
 You need:
 
 - a ZWebKitGTK build or install that includes the `zwebkit-*` print settings
-  (fork patch 0070 or later). Stock WebKitGTK ignores them: PDFs still render,
+  (ZWebKitGTK 2.54.5-r3 or later). Stock WebKitGTK ignores them: PDFs still render,
   but CSS page sizes are not applied and target-counter fails with "the web
   process wrote no page map";
 - PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`);
@@ -95,8 +95,12 @@ with Renderer() as r:
 
 A `Renderer` keeps one WebView and its web process warm across calls; the
 first render pays for process startup, later ones do not. After every job the
-view is reset to `about:blank`, so nothing from one document survives into the
-next. Close the renderer (or use `with`) to release the view and its temp files.
+view is reset to `about:blank` (or dropped, when the document keeps that load
+from committing) and the session's cookies, cache and storage are cleared, so
+nothing from one document survives into the next. A renderer runs one job at a
+time: a render started from inside another (e.g. from a GLib callback) raises
+`RuntimeError`. Close the renderer (or use `with`) to release the view and its
+temp files.
 
 ## 4. Page geometry
 
@@ -170,7 +174,9 @@ passes when the document's HTML contains `target-counter(attr(href), page)`;
 
 Supported: rules in the document's `<style>` blocks whose selector ends in
 `::after` / `::before` (or `:after` / `:before`), on `<a href="#id">` links.
-Other text in the same `content` value is kept.
+Other text in the same `content` value is kept; a link whose target is not
+found keeps the document's own `content` (WebKit renders the unresolved
+`target-counter` as nothing).
 
 Not supported: rules in linked stylesheets, conditions such as
 `@media screen` or CSS nesting around the rule (they are not evaluated),
@@ -208,13 +214,13 @@ Defaults for every `Renderer`:
 | Control | Effect |
 |---|---|
 | JavaScript off | `Policy(javascript=False)`; WebGL, WebAudio, media, local storage and databases are always off |
-| Ephemeral network session | no cookies, cache or site data persisted, none shared with other renderers |
-| Navigation lock | once the requested document commits, new main-frame loads (links, scripts, meta refresh) are stopped; iframes load normally |
-| Between jobs | the view is reset to `about:blank` and every navigation is refused |
+| Ephemeral network session | no cookies, cache or site data persisted or shared with other renderers; all of it is cleared after every job |
+| Navigation lock | once the requested document commits, new main-frame loads (links, scripts, meta refresh) are stopped; iframes load normally. A navigation started before the document finished loading fails the render (it has cancelled the document's pending loads) rather than print it with content missing |
+| Between jobs | the view is reset to `about:blank` (the only navigation allowed); if that load does not commit, the view and its web process are dropped |
 | New windows, downloads | refused, including `Content-Disposition: attachment` responses |
 | HTTP errors | a main document with status >= 400 fails the render |
 | Timeouts | `Policy.timeout` covers load + print; on expiry the web process is killed |
-| WebKit sandbox | stays on; the renderer registers its temp directory with it |
+| WebKit sandbox | stays on; each renderer has its own web context, granted only a directory for its own page maps. Settings made on the default context (URI schemes, languages) do not reach a `Renderer` |
 
 Network access is **not** restricted by default. For untrusted documents set
 an origin allow-list:
@@ -243,7 +249,9 @@ for the rendering side.
 
 Everything that goes wrong with a document raises `RenderError`: load
 failures, HTTP errors, timeouts, web process crashes, page limit, missing
-page map. The message says which. No partial PDF is left behind.
+page map, a target-counter override sheet over 4 MiB, a document that navigates
+away or has its loads cancelled before it finished loading. The message says
+which. No partial PDF is left behind.
 
 The renderer recovers by itself: after a timeout or crash it drops the view
 and builds a fresh one (and web process) on the next call. A long-running
@@ -258,13 +266,17 @@ for job in jobs:
 ```
 
 Programming errors stay distinct: `ValueError` for invalid options,
-`RuntimeError` when a renderer is used after `close()` or from another
-thread, `RuntimeUnavailable` when the runtime is missing.
+`RuntimeError` when a renderer is used after `close()`, from another thread,
+re-entered or closed during a render, `RuntimeUnavailable` when the runtime is
+missing.
 
 ## 9. Threads, processes and throughput
 
 GTK and WebKit's UI side are single threaded. A `Renderer` must be used from
 the thread that created it; calls from other threads raise `RuntimeError`.
+Close it (or use `with`) on that thread too: a renderer left in a reference
+cycle may otherwise be collected by Python's garbage collector on another
+thread, which GTK does not support.
 Rendering runs nested GLib main loops, so do not call it from inside another
 GLib callback unless you know the loop re-entry is safe for your application.
 
@@ -352,13 +364,17 @@ For local and stdin input, the document may load only from the served root
 (plus `--allow` origins), so a template cannot pull in remote trackers or reach
 internal hosts by accident. URL input likewise may load only from the URL's
 own origin plus `--allow` origins. The server never lists directories and returns 404
-for symlinks that resolve outside the root. It listens on 127.0.0.1 only for
+for symlinks that resolve outside the root and for dot-prefixed paths (`.git/`,
+`.env`), also when a symlink leads there; every other file under the root is
+readable by the document. An input
+file at a dot-prefixed path under the root is a usage error. It listens on 127.0.0.1 only for
 the duration of the run; on a shared multi-user host, other local users could
 request files under the root during that window, so keep the root to the
 document's own assets. 
-Documents without a declared charset are read as UTF-8. Without `DISPLAY` or
-`WAYLAND_DISPLAY`, the command re-runs itself under `xvfb-run -a` when it is
-installed. Exit status: 0 success, 1 render error (load failure, HTTP error,
+Documents, stdin included, are decoded by their declared charset, else as
+UTF-8. Without `DISPLAY` or `WAYLAND_DISPLAY`, the command re-runs itself under
+`xvfb-run -a` when it is installed (`pyzwebkitgtk.cli.main()` called from
+Python never does; `pyzwebkitgtk.cli.run()` is the program entry point). Exit status: 0 success, 1 render error (load failure, HTTP error,
 timeout, page limit), 2 usage error.
 
 Each run starts a fresh WebKit web process (roughly 0.3–1 s). For many

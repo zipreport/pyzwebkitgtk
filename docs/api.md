@@ -57,7 +57,7 @@ it from the GTK thread, after the view has finished loading.
 | `page_setup` | `PageSetup` for the job; `None` uses GTK's default paper |
 | `css_page_size` | apply the document's `@page` size/margins over `page_setup` (fork setting `zwebkit-css-page-size`) |
 | `dpi` | print resolution for rasterised content |
-| `timeout` | seconds; on expiry the view's web process is terminated and `PrintTimeout` is raised |
+| `timeout` | seconds (`None`, or a finite number > 0, else `ValueError`); on expiry the view's web process is terminated and `PrintTimeout` is raised |
 | `measure_only` | paginate without painting (target-counter measure pass) |
 | `target_pages_file` | file the fork writes the `element-id page` map to |
 
@@ -114,7 +114,8 @@ context manager, from the thread that created it.
 Constructing a renderer does not load the runtime; the view is created on the
 first render. Invalid combinations raise `ValueError` (`ready_message` without
 JavaScript, `max_pages` without `pypdf`, malformed `allowed_origins`, an
-unknown `target_counter` value).
+unknown `target_counter` value). One renderer runs one job at a time: a render
+method called while a job runs (from a GLib callback) raises `RuntimeError`.
 
 Methods:
 
@@ -129,7 +130,7 @@ close() -> None
   `base_uri`.
 - `page_setup` overrides the renderer's default for one job.
 - `close` destroys the view and removes the renderer's temp files; later
-  calls raise `RuntimeError`.
+  calls raise `RuntimeError`, and so does `close` during a render.
 
 Both render methods raise `RenderError` for anything that goes wrong with the
 document, and `RuntimeError` when called after `close()` or from another
@@ -147,8 +148,10 @@ Frozen dataclass of per-renderer limits.
 |---|---|
 | `javascript` | run page scripts |
 | `allowed_origins` | `None` (no filter) or a tuple of `scheme://host[:port]` / `file:///dir/` entries; every other load is blocked except `data:`, `blob:`, `about:` |
-| `timeout` | seconds for load + print of one document |
-| `max_pages` | reject PDFs with more pages (requires `pypdf`) |
+| `timeout` | seconds for load + print of one document; a finite number > 0 |
+| `max_pages` | `None` or an int >= 1: reject PDFs with more pages (requires `pypdf`) |
+
+Invalid values raise `ValueError`.
 
 ### `RenderResult`
 
@@ -157,16 +160,17 @@ Dataclass returned by the render methods.
 | Field | Meaning |
 |---|---|
 | `path` | absolute path of the PDF |
-| `pages` | page count, or `None` without `pypdf` |
+| `pages` | page count, or `None` without `pypdf` (reading it costs ~0.04 s per 1000 pages) |
 | `load_s` | seconds from start to the document being ready |
-| `print_s` | seconds spent printing (both passes for target-counter) |
+| `print_s` | seconds spent printing (both passes for target-counter), not counting the reset after the job |
 | `total_s` | total seconds |
 
 ### `RenderError`
 
 `RuntimeError` subclass raised by `Renderer` for load failures, HTTP statuses
->= 400, timeouts, web process crashes, the page limit and target-counter
-failures.
+>= 400, timeouts, web process crashes, the page limit, target-counter
+failures (including an override sheet over 4 MiB), and a document that
+navigates away or has its loads cancelled before it finished loading.
 
 ## `pyzwebkitgtk.target_counter`
 
@@ -179,8 +183,8 @@ custom pipeline (e.g. your own WebView with `print_to_pdf`) can reuse them.
 | `find_rules(html)` | `(base_selector, pseudo, content)` for each `<style>` selector that uses it |
 | `href_targets(html)` | unique `(href, element_id)` pairs of `<a href="#...">` links |
 | `read_page_map(path)` | `{element_id: page}` from the fork's dump; `{}` if missing |
-| `build_overrides(html, page_map)` | user style sheet text with the resolved numbers |
-| `css_string(text)` | `text` quoted as a CSS string |
+| `build_overrides(html, page_map)` | user style sheet text: one `content` rule per resolved link and selector; `ValueError` past `MAX_OVERRIDE_BYTES` (4 MiB) |
+| `css_string(text)` | `text` quoted as a CSS string (control characters hex-escaped) |
 
 Example with your own view:
 

@@ -1,8 +1,8 @@
 # Contributing to pyzwebkitgtk
 
 `pyzwebkitgtk` is the Python binding layer for the ZWebKitGTK library fork
-(`zipreport/zwebkitgtk`). The application using these bindings is
-`zipreport/webprint`.
+(`zipreport/zwebkitgtk`): runtime loading, `print_to_pdf`, the `Renderer`
+print engine and the `pyzwebkitgtk` command.
 
 ## Licensing of contributions
 
@@ -14,16 +14,19 @@ copyright/license notices intact.
 
 ```sh
 python -m unittest discover -s tests -v
+ZWEBKITGTK_BUILD=../zwebkitgtk/zwebkitgtk/build scripts/test-container.sh -v
 python -m build && python -m twine check dist/*
 ```
 
 `pyzwebkitgtk` keeps the GI/WebKit engine import lazy so pure helpers and
-packaging tests work without GTK/WebKit; engine integration tests live in the
-consumer repository (`zipreport/webprint`). Changes affecting paged-media
-behaviour should keep the contract in `zipreport/zwebkitgtk`'s `PAGED_MEDIA.md`
-in sync.
+packaging tests work without GTK/WebKit. The integration tests
+(`tests/integration`) skip without a ZWebKitGTK runtime; run them with
+`scripts/test-container.sh` against a ZWebKitGTK build. Changes affecting
+paged-media behaviour should keep the contract in `zipreport/zwebkitgtk`'s
+`PAGED_MEDIA.md` in sync.
 
-CI and publishing workflows are opt-in (`workflow_dispatch`). Use GitHub issues
+CI runs the unit tests on every push and pull request; publishing is opt-in
+(`workflow_dispatch`). Use GitHub issues
 for bugs with a reproducer and versions; report vulnerabilities via
 [SECURITY.md](SECURITY.md).
 

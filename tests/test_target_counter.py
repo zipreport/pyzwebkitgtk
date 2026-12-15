@@ -1,6 +1,7 @@
 """Unit tests for pyzwebkitgtk.target_counter (pure Python, no GI needed)."""
 import os
 import tempfile
+import time
 import unittest
 
 from pyzwebkitgtk import target_counter as T
@@ -49,6 +50,50 @@ class TargetCounterTests(unittest.TestCase):
 
     def test_css_string_escapes(self):
         self.assertEqual(T.css_string('a"b\\c\nd'), '"a\\"b\\\\c\\a d"')
+
+    def test_issue2_parsing_is_linear(self):
+        n = 60_000
+        head = "<style>a::after{content:target-counter(attr(href), page)}</style><a href='#x'>x</a>"
+        cases = {"brace-free style run": "<style>" + "a" * n + "</style>",
+                 "unclosed <a": "<a " * (n // 3),
+                 "unclosed <style": "<style " * (n // 7),
+                 "unclosed comments": "<style>" + "/* " * (n // 3) + "</style>",
+                 "spaces in content": ("<style>a::after{content:target-counter(attr(href), page)"
+                                       + " " * n + "x}</style>")}
+        for name, body in cases.items():
+            with self.subTest(name):
+                started = time.perf_counter()
+                T.build_overrides(head + body, {"x": 1})
+                self.assertLess(time.perf_counter() - started, 1.0, name)
+
+    def test_issue2_override_size_is_bounded(self):
+        k = 1000
+        html = ("<style>" + ",".join(f".c{i} a::after" for i in range(k))
+                + "{content:target-counter(attr(href), page)}</style>"
+                + "".join(f'<a href="#s{i}">x</a>' for i in range(k)))
+        started = time.perf_counter()
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            T.build_overrides(html, {f"s{i}": i for i in range(k)})
+        self.assertLess(time.perf_counter() - started, 2.0)
+        css = T.build_overrides(html[:html.index(",.c1 ")] + html[html.index("{content"):],
+                                {"s0": 1})                  # one selector, one link: fine
+        self.assertEqual(css, '.c0 a[href="#s0"]::after{content:"1" !important}')
+
+    def test_issue2_non_ascii_text_before_style(self):
+        html = ("<title>İçindekiler İİİ</title><style>.toc a::after"
+                "{content: target-counter(attr(href), page)}</style>")
+        self.assertEqual([r[0] for r in T.find_rules(html)], [".toc a"])
+
+    def test_issue2_escaped_trailing_space_stays_in_the_selector(self):
+        html = "<style>.x\\ ::after{content: target-counter(attr(href), page)}</style>"
+        self.assertEqual([r[0] for r in T.find_rules(html)], [".x\\ "])
+
+    def test_issue2_css_string_escapes_control_characters(self):
+        self.assertEqual(T.css_string("a\x0cb\x00"), '"a\\c b\\0 "')
+        quoted = T.css_string("x\x0c}\x00\x1f\x7fy")
+        self.assertFalse([c for c in quoted if ord(c) < 0x20 or ord(c) == 0x7f], quoted)
+        self.assertTrue(quoted.startswith('"') and quoted.endswith('"'))
+        self.assertEqual(T.css_string("a b#é"), '"a b#é"')
 
     def test_page_map(self):
         with tempfile.TemporaryDirectory() as d:

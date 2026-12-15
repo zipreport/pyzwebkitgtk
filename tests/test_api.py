@@ -1,10 +1,11 @@
 """Pure-Python API tests (no GI needed)."""
 import json
+import math
 import subprocess
 import sys
 import unittest
 
-from pyzwebkitgtk import PageSetup, Renderer
+from pyzwebkitgtk import PageSetup, Policy, Renderer, print_to_pdf
 from pyzwebkitgtk.renderer import decode_html, origin_filter_rules
 
 
@@ -41,6 +42,33 @@ class RendererOptionTests(unittest.TestCase):
     def test_target_counter_values(self):
         with self.assertRaises(ValueError):
             Renderer(target_counter="yes")
+
+
+class PolicyValidationTests(unittest.TestCase):
+    def test_issue2_policy_timeout_must_be_finite_and_positive(self):
+        for bad in (0, -1, math.inf, math.nan):
+            with self.assertRaises(ValueError, msg=bad):
+                Policy(timeout=bad)
+        Policy(timeout=0.5)
+        Policy(timeout=60)
+
+    def test_issue2_print_timeout_must_be_finite_and_positive(self):
+        for bad in (0, -1, math.inf, math.nan):
+            try:
+                print_to_pdf(object(), "/nonexistent/out.pdf", timeout=bad)
+            except ValueError as exc:
+                self.assertIn("timeout", str(exc), bad)
+            except Exception as exc:  # noqa: BLE001 - e.g. the runtime was loaded
+                self.fail(f"timeout={bad!r} not rejected first: {exc!r}")
+            else:
+                self.fail(f"timeout={bad!r} accepted")
+
+    def test_issue2_max_pages_must_be_positive(self):
+        for bad in (0, -1):
+            with self.assertRaises(ValueError, msg=bad):
+                Policy(max_pages=bad)
+        Policy(max_pages=1)
+        Policy(max_pages=None)
 
 
 class FilterRuleTests(unittest.TestCase):

@@ -1,13 +1,14 @@
 """Headless HTML -> PDF print engine on ZWebKitGTK."""
 from __future__ import annotations
 
-import atexit
 import json
+import math
 import os
 import re
 import shutil
 import tempfile
 import threading
+import weakref
 import time
 from dataclasses import dataclass
 from typing import Iterable
@@ -18,9 +19,9 @@ from .page import PageSetup
 from .printing import PrintError, PrintTimeout, print_to_pdf
 from .runtime import load
 
-# Page maps are written by the (possibly sandboxed) web process; this directory
-# is registered with the WebKit sandbox once, before the first web process.
-_shared_dir = None
+# Upper bound for each step after a job: loading about:blank, then clearing
+# website data (so up to twice this in all).
+RESET_TIMEOUT_S = 5.0
 
 
 class RenderError(RuntimeError):
@@ -44,6 +45,14 @@ class Policy:
     timeout: float = 60.0
     max_pages: int | None = None
 
+    def __post_init__(self):
+        if not (isinstance(self.timeout, (int, float)) and math.isfinite(self.timeout)
+                and self.timeout > 0):
+            raise ValueError(f"Policy.timeout must be a finite number > 0: {self.timeout!r}")
+        if self.max_pages is not None and not (isinstance(self.max_pages, int)
+                                               and self.max_pages >= 1):
+            raise ValueError(f"Policy.max_pages must be None or an int >= 1: {self.max_pages!r}")
+
 
 @dataclass
 class RenderResult:
@@ -52,6 +61,18 @@ class RenderResult:
     load_s: float
     print_s: float
     total_s: float
+
+
+_NAVIGATED_AWAY = "the document navigated away before it finished loading (navigation refused)"
+_LOAD_CANCELLED = ("the document's loads were cancelled before it finished loading "
+                   "(a navigation it started, or window.stop())")
+
+
+def _timeout_quit(loop, state):
+    # A fired timeout source is gone: record it, so it is not removed again.
+    state["timed_out"] = True
+    loop.quit()
+    return False
 
 
 class Renderer:
@@ -83,7 +104,10 @@ class Renderer:
         self._filter_rules = (origin_filter_rules(self.policy.allowed_origins)
                               if self.policy.allowed_origins is not None else None)
         self._thread = threading.get_ident()
-        self._tmpdir = None
+        self._tmpdir = None           # measure PDF, filter store (not visible to the sandbox)
+        self._map_dir = None          # page maps (this renderer's sandbox grant)
+        self._web_context = None
+        self._busy = False
         self._closed = False
         self._rt = None
         self._network_session = None
@@ -106,11 +130,14 @@ class Renderer:
         return self._render(lambda view: view.load_html(html, base_uri), out, html, page_setup)
 
     def close(self) -> None:
+        if self._busy:
+            raise RuntimeError("Renderer: close() during a render")
         if self._window is not None:
             self._window.destroy()
-        self._window = self._view = self._ucm = None
-        if self._tmpdir:
-            shutil.rmtree(self._tmpdir, ignore_errors=True)
+        self._window = self._view = self._ucm = self._web_context = None
+        for path in (self._tmpdir, self._map_dir):
+            if path:
+                shutil.rmtree(path, ignore_errors=True)
         self._closed = True
 
     def __enter__(self) -> Renderer:
@@ -125,6 +152,15 @@ class Renderer:
             raise RuntimeError("Renderer is closed")
         if threading.get_ident() != self._thread:
             raise RuntimeError("Renderer must be used from the thread that created it")
+        if self._busy:
+            raise RuntimeError("Renderer: a render is already in progress")
+        self._busy = True
+        try:
+            return self._render_job(start_load, out, html_text, page_setup)
+        finally:
+            self._busy = False
+
+    def _render_job(self, start_load, out, html_text, page_setup):
         out = os.path.abspath(os.fspath(out))
         deadline = time.monotonic() + self.policy.timeout
         started = time.perf_counter()
@@ -135,8 +171,8 @@ class Renderer:
 
             if self.target_counter is not False and html_text is None:
                 html_text = self._main_resource_text(view, deadline)
-            two_pass = bool(html_text) and (self.target_counter is True or
-                                            target_counter.uses_target_counter(html_text))
+            two_pass = self.target_counter is not False and bool(html_text) and (
+                self.target_counter is True or target_counter.uses_target_counter(html_text))
             options = {"page_setup": page_setup or self.page_setup,
                        "css_page_size": self.css_page_size, "dpi": self.dpi}
             try:
@@ -150,6 +186,7 @@ class Renderer:
             except PrintError as exc:
                 self._discard_view()
                 raise RenderError(str(exc)) from exc
+            printed = time.perf_counter()
         finally:
             self._job = None
             self._blank()
@@ -159,10 +196,14 @@ class Renderer:
             os.remove(out)
             raise RenderError(f"page limit exceeded ({pages} > {self.policy.max_pages})")
         finished = time.perf_counter()
-        return RenderResult(out, pages, loaded - started, finished - loaded, finished - started)
+        return RenderResult(out, pages, loaded - started, printed - loaded, finished - started)
+
+    def _check_deadline(self, deadline):
+        if time.monotonic() >= deadline:
+            raise RenderError(f"timeout after {self.policy.timeout}s")
 
     def _print_two_pass(self, view, out, html_text, options, deadline):
-        page_map_file = os.path.join(self._tmpdir, "target-pages.txt")
+        page_map_file = os.path.join(self._map_dir, "target-pages.txt")
         measure_pdf = os.path.join(self._tmpdir, "measure.pdf")
         if os.path.exists(page_map_file):
             os.remove(page_map_file)
@@ -171,9 +212,18 @@ class Renderer:
         os.remove(measure_pdf)
         if not os.path.exists(page_map_file):
             raise RenderError("target-counter: the web process wrote no page map "
-                              "(not ZWebKitGTK, or its sandbox cannot write the temp dir)")
-        page_map = target_counter.read_page_map(page_map_file)
-        overrides = target_counter.build_overrides(html_text, page_map)
+                              "(not ZWebKitGTK, or its sandbox cannot write the map directory)")
+        self._check_deadline(deadline)
+        try:
+            page_map = target_counter.read_page_map(page_map_file)
+        finally:
+            os.remove(page_map_file)      # nothing of this job stays in the sandbox grant
+        self._check_deadline(deadline)
+        try:
+            overrides = target_counter.build_overrides(html_text, page_map)
+        except ValueError as exc:
+            raise RenderError(f"target-counter: {exc}") from None
+        self._check_deadline(deadline)
         WebKit = self._rt.WebKit
         sheet = WebKit.UserStyleSheet.new(overrides, WebKit.UserContentInjectedFrames.TOP_FRAME,
                                           WebKit.UserStyleLevel.USER, None, None)
@@ -232,9 +282,14 @@ class Renderer:
         if event == WebKit.LoadEvent.STARTED and job["committed"]:
             # Navigation lock: a new main-frame load (meta refresh, script,
             # link) after the job's document committed is stopped; the
-            # committed document stays.
+            # committed document stays. Before that document finished loading,
+            # the navigation has cancelled its pending loads: fail rather than
+            # print it with content missing.
             job["nav_blocked"] = True
             view.stop_loading()
+            if not job["loaded"] and job["error"] is None:
+                job["error"] = _NAVIGATED_AWAY
+                self._wake(job)
         elif event == WebKit.LoadEvent.COMMITTED:
             job["committed"] = True
         elif event == WebKit.LoadEvent.FINISHED and job["committed"]:
@@ -244,6 +299,17 @@ class Renderer:
     def _on_load_failed(self, _view, _event, uri, error):
         job = self._job
         if job is None or job.get("nav_blocked"):     # the load we stopped
+            return False
+        WebKit = self._rt.WebKit
+        if job["committed"] and error.matches(WebKit.NetworkError.quark(),
+                                              WebKit.NetworkError.CANCELLED):
+            # A navigation started while the committed document was still
+            # loading cancelled that load (the document itself or its
+            # subresources): printing it would silently drop content.
+            job["nav_blocked"] = True
+            if job["error"] is None:
+                job["error"] = _LOAD_CANCELLED
+                self._wake(job)
             return False
         if not job["loaded"] and job["error"] is None:
             job["error"] = f"load failed ({uri}): {error.message}"
@@ -279,7 +345,7 @@ class Renderer:
             try:
                 result["data"] = res.get_data_finish(task)
             except Exception as exc:  # noqa: BLE001 - GLib.Error
-                result["error"] = exc
+                result["error"] = str(exc)    # not the exception: its traceback keeps frames alive
             loop.quit()
 
         resource.get_data(None, on_data)
@@ -301,8 +367,16 @@ class Renderer:
             return self._view
         rt = self._rt = self._rt or load()
         WebKit = rt.WebKit
+        if self._web_context is None:
+            # Own web context: its sandbox grant (set before its first web
+            # process) holds only this renderer's page maps.
+            self._map_dir = tempfile.mkdtemp(prefix="pyzwebkitgtk-maps-")
+            weakref.finalize(self, shutil.rmtree, self._map_dir, True)    # if never closed
+            self._web_context = WebKit.WebContext()
+            self._web_context.add_path_to_sandbox(self._map_dir, False)
         if self._tmpdir is None:
-            self._tmpdir = tempfile.mkdtemp(prefix="renderer-", dir=_sandbox_dir(rt))
+            self._tmpdir = tempfile.mkdtemp(prefix="pyzwebkitgtk-renderer-")
+            weakref.finalize(self, shutil.rmtree, self._tmpdir, True)
         if self._network_session is None:
             self._network_session = WebKit.NetworkSession.new_ephemeral()
         self._ucm = WebKit.UserContentManager()
@@ -313,7 +387,7 @@ class Renderer:
             self._ucm.connect(f"script-message-received::{self.ready_message}",
                               self._on_ready_message)
         view = WebKit.WebView(settings=self._settings(), network_session=self._network_session,
-                              user_content_manager=self._ucm)
+                              web_context=self._web_context, user_content_manager=self._ucm)
         view.connect("decide-policy", self._decide_policy)
         view.connect("load-changed", self._on_load_changed)
         view.connect("load-failed", self._on_load_failed)
@@ -354,7 +428,7 @@ class Renderer:
             try:
                 result["filter"] = store_.save_finish(task)
             except Exception as exc:  # noqa: BLE001 - GLib.Error
-                result["error"] = exc
+                result["error"] = str(exc)    # not the exception: its traceback keeps frames alive
             loop.quit()
 
         source = rt.GLib.Bytes.new(json.dumps(self._filter_rules).encode())
@@ -367,12 +441,15 @@ class Renderer:
 
     def _decide_policy(self, _view, decision, decision_type):
         WebKit = self._rt.WebKit
-        if decision_type == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION or (
-                decision_type == WebKit.PolicyDecisionType.NAVIGATION_ACTION
-                and self._job is None and not self._resetting):
-            # No windows, and no navigation at all between jobs.
+        if decision_type == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION:
             decision.ignore()
             return True
+        if decision_type == WebKit.PolicyDecisionType.NAVIGATION_ACTION and self._job is None:
+            # Between jobs nothing navigates; while resetting, only to about:blank.
+            uri = decision.get_navigation_action().get_request().get_uri()
+            if not (self._resetting and uri == "about:blank"):
+                decision.ignore()
+                return True
         if decision_type == WebKit.PolicyDecisionType.RESPONSE:
             # Never download: refuse attachments and types WebKit cannot show.
             response = decision.get_response()
@@ -385,34 +462,82 @@ class Renderer:
         return False
 
     def _blank(self):
-        """Replace the finished document with about:blank, so nothing from it
-        (scripts, timers, meta refresh) runs between jobs or into the next one."""
+        """Reset after a job: replace the finished document with about:blank, so
+        nothing from it (scripts, timers, meta refresh) runs between jobs or into
+        the next one, and clear the session's website data (cookies, caches,
+        storage), so nothing reaches the next document."""
+        try:
+            self._load_blank()
+        finally:
+            self._clear_website_data()
+
+    def _load_blank(self):
         view = self._view
         if view is None:
             return
         rt = self._rt
         loop = rt.GLib.MainLoop()
-        done = []
+        state = {"done": False, "blank": False, "timed_out": False}
 
-        def on_changed(_view, event):
-            if event == rt.WebKit.LoadEvent.FINISHED:
-                done.append(True)
+        # Done when about:blank commits and finishes, or when its load fails (a
+        # navigation the document starts can cancel it). A FINISHED before the
+        # commit is a stale event from a load stopped during the job.
+        def on_changed(view_, event):
+            if event == rt.WebKit.LoadEvent.COMMITTED:
+                state["blank"] = view_.get_uri() == "about:blank"
+            elif event == rt.WebKit.LoadEvent.FINISHED and state["blank"]:
+                state["done"] = True
                 loop.quit()
 
-        handler = view.connect("load-changed", on_changed)
-        timer = rt.GLib.timeout_add(5000, loop.quit)
+        def on_failed(_view, _event, uri, _error):
+            if uri == "about:blank":
+                state["done"] = True
+                loop.quit()
+            return False
+
+        handlers = [view.connect("load-changed", on_changed), view.connect("load-failed", on_failed)]
+        timer = rt.GLib.timeout_add(int(RESET_TIMEOUT_S * 1000), _timeout_quit, loop, state)
         self._resetting = True
         try:
             view.load_uri("about:blank")
-            if not done:
+            if not state["done"]:
                 loop.run()
         finally:
             self._resetting = False
-            view.disconnect(handler)
-            if done:
+            for handler in handlers:
+                view.disconnect(handler)
+            if not state["timed_out"]:
                 rt.GLib.source_remove(timer)
-        if not done:
+        if not state["blank"]:
             self._discard_view()
+
+    def _clear_website_data(self):
+        if self._network_session is None:
+            return
+        rt = self._rt
+        manager = self._network_session.get_website_data_manager()
+        loop = rt.GLib.MainLoop()
+        state = {"done": False, "cleared": False, "timed_out": False}
+
+        def on_cleared(manager_, task):
+            try:
+                state["cleared"] = manager_.clear_finish(task)
+            except rt.GLib.Error:
+                pass
+            finally:
+                state["done"] = True
+                loop.quit()
+
+        manager.clear(rt.WebKit.WebsiteDataTypes.ALL, 0, None, on_cleared)
+        timer = rt.GLib.timeout_add(int(RESET_TIMEOUT_S * 1000), _timeout_quit, loop, state)
+        if not state["done"]:
+            loop.run()
+        if not state["timed_out"]:
+            rt.GLib.source_remove(timer)
+        if not state["cleared"]:
+            # Could not confirm the clear: start over with a fresh session.
+            self._discard_view()
+            self._network_session = None
 
     def _discard_view(self):
         """Kill the web process and drop the view; the next render builds a new one."""
@@ -422,17 +547,6 @@ class Renderer:
             finally:
                 self._window.destroy()
                 self._window = self._view = self._ucm = None
-
-
-def _sandbox_dir(rt):
-    global _shared_dir
-    if _shared_dir is None:
-        _shared_dir = tempfile.mkdtemp(prefix="pyzwebkitgtk-")
-        atexit.register(shutil.rmtree, _shared_dir, True)
-        # Must precede the first web process; otherwise WebKit ignores it and a
-        # sandboxed web process cannot write page maps (reported at render time).
-        rt.WebKit.WebContext.get_default().add_path_to_sandbox(_shared_dir, False)
-    return _shared_dir
 
 
 def origin_filter_rules(origins: Iterable[str]) -> list[dict]:
