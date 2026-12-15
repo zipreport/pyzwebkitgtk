@@ -337,12 +337,14 @@ class CliTests(unittest.TestCase):
         os.symlink("/etc/hostname", os.path.join(root, "escape.txt"))
         os.mkdir(os.path.join(root, "sub"))
         os.symlink("/etc/hostname", os.path.join(root, "sub", "index.html"))
+        os.makedirs(os.path.join(root, "sub2", "index.html"))     # not a file: skipped by isfile()
+        os.symlink("/etc/hostname", os.path.join(root, "sub2", "index.htm"))
         with open("/etc/hostname", encoding="utf-8") as f:
             secret = f.read().strip()
         page = os.path.join(root, "page.html")
         with open(page, "w", encoding="utf-8") as f:
             f.write('<iframe src="escape.txt"></iframe><iframe src="./"></iframe>'
-                    '<iframe src="sub/"></iframe><p>x</p>')
+                    '<iframe src="sub/"></iframe><iframe src="sub2/"></iframe><p>x</p>')
         res = self.run_cli(page, self.out)
         self.assertEqual(res.returncode, 0, res.stderr)
         text = self.text()
