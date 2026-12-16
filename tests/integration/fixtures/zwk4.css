@@ -1,0 +1,2 @@
+@page{size:A5}
+p::after{content:" before"}
