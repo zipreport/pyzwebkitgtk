@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- A document whose script navigates while the document is parsed (setting
+  `location`, submitting a form, …) now fails the render with `RenderError`
+  ("navigated away before it finished loading"). It used to print silently,
+  holding only the content before the script. After each load the renderer
+  checks, in a script world of its own, that the document's `load` event ran.
+  This runs with the document's JavaScript off too, and adds one script
+  evaluation per job (about 12 ms median, measured). Navigations after the
+  `load` event are still stopped and the document printed. With a
+  `ready_message` the stopped parser never reaches, the render times out
+  instead (#3).
+
 ## 0.3.0 — 2026-12-15
 
 Breaking redesign as generic bindings; requires ZWebKitGTK 2.54.5-r3 or later

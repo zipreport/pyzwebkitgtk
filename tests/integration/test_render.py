@@ -155,12 +155,30 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(self.sizes_mm(), [(210, 297)])
 
     def test_script_navigation_is_blocked(self):
-        # Prints only after the page's 1s ready message, i.e. well after the
-        # script's navigation would have committed without the lock.
-        self.render("nav_script.html", policy=Policy(javascript=True, timeout=10),
-                    ready_message="ready")
-        self.assertIn("original document", self.texts()[0])
-        self.assertEqual(self.sizes_mm(), [(210, 297)])
+        # Its inline script navigates while the document is parsed: the parser
+        # stops there, so the render fails rather than print what it got.
+        with self.assertRaisesRegex(RenderError, "navigated away before it finished loading"):
+            self.render("nav_script.html", policy=Policy(javascript=True, timeout=10),
+                        ready_message="ready")
+
+    def test_issue3_navigation_during_parsing_fails(self):
+        # WebKit reports the document loaded before the navigation starts;
+        # everything after the script (text, stylesheet) never loads.
+        with Renderer(Policy(javascript=True, timeout=15)) as r:
+            with self.assertRaisesRegex(RenderError, "navigated away before it finished loading"):
+                r.render_url(f"{SERVER.origin}/nav_truncate.html", self.out)
+            r.render_url(f"{SERVER.origin}/linked.html", self.out)      # still usable
+        self.assertEqual(self.sizes_mm(), [(120, 120)])
+
+    def test_issue3_navigation_after_the_load_event_prints(self):
+        for name in ("timer_nav.html", "onload_nav.html"):
+            with self.subTest(name):
+                try:
+                    self.render(name, policy=Policy(javascript=True, timeout=15))
+                except RenderError as exc:
+                    self.fail(f"{name} did not print: {exc}")
+                self.assertIn("after script", self.texts()[0])
+                self.assertEqual(self.sizes_mm(), [(210, 297)])
 
     def test_finished_document_cannot_navigate_between_jobs(self):
         # The finished document (and its timers) is gone once the job returns.

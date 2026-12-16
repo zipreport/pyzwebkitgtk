@@ -273,6 +273,40 @@ class Renderer:
         if status >= 400:
             self._job = None
             raise RenderError(f"HTTP {status} for {view.get_uri()}")
+        if not self._load_event_ran(view, deadline):
+            # A navigation a script started while the document was parsed
+            # stopped the parser; WebKit still reports it loaded, minus the rest.
+            self._job = None
+            raise RenderError(_NAVIGATED_AWAY)
+
+    def _load_event_ran(self, view, deadline):
+        rt = self._rt
+        loop = rt.GLib.MainLoop()
+        state = {"timed_out": False}
+
+        def on_result(v, task):
+            try:
+                state["ran"] = v.evaluate_javascript_finish(task).to_boolean()
+            except Exception as exc:  # noqa: BLE001 - GLib.Error
+                state["error"] = str(exc)    # not the exception: its traceback keeps frames alive
+            loop.quit()
+
+        # In a script world of its own: the document cannot reach it, and it
+        # runs with the document's JavaScript off too.
+        view.evaluate_javascript("performance.timing.loadEventStart > 0", -1, "pyzwebkitgtk",
+                                 None, None, on_result)
+        timer = rt.GLib.timeout_add(max(1, int(_remaining(deadline) * 1000)),
+                                    _timeout_quit, loop, state)
+        loop.run()
+        if state["timed_out"]:
+            self._job = None
+            self._discard_view()
+            raise RenderError(f"timeout after {self.policy.timeout}s checking the document's load")
+        rt.GLib.source_remove(timer)
+        if "error" in state:
+            self._job = None
+            raise RenderError(f"cannot check the document's load: {state['error']}")
+        return state["ran"]
 
     def _on_load_changed(self, view, event):
         job = self._job
