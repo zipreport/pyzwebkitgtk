@@ -888,6 +888,50 @@ class PagedMediaTests(unittest.TestCase):
             window.destroy()
             shutil.rmtree(map_dir, ignore_errors=True)
 
+    # zipreport/zwebkitgtk#4: a sheet with an @page rule, mutated through the
+    # CSSOM once the rule's wrapper exists (the copy-on-write path reattaches it).
+    ZWK4_STYLE = '<style>@page{size:A5;@top-center{content:"HEAD"}}p::after{content:" before"}</style>'
+
+    def scripted_text(self, html):
+        try:
+            with Renderer(Policy(javascript=True)) as r:
+                r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+        except RenderError as exc:
+            self.fail(f"render failed: {exc}")
+        return " ".join(" ".join(p.extract_text().split()) for p in PdfReader(self.out).pages)
+
+    def zwk4(self, script, head=None):
+        return self.scripted_text(f"{head or self.ZWK4_STYLE}<p>X</p>"
+                                  f"<script>const s = document.styleSheets[0]; {script}</script>")
+
+    def test_zwk4_set_property_after_reading_the_page_rule(self):
+        text = self.zwk4("s.cssRules[0]; s.cssRules[1].style.setProperty('content', '\" after\"')")
+        self.assertIn("X after", text)
+
+    def test_zwk4_insert_rule_after_reading_the_page_rule(self):
+        text = self.zwk4("s.cssRules[0]; s.insertRule('p::before{content:\"ins \"}', 2)")
+        self.assertIn("ins X before", text)
+
+    def test_zwk4_margin_rule_style_is_editable(self):
+        text = self.zwk4("s.cssRules[0].cssRules[0].style.setProperty('content', '\"MARGIN\"')")
+        self.assertIn("MARGIN", text)
+        self.assertNotIn("HEAD", text)
+
+    def test_zwk4_linked_sheet_after_reading_the_page_rule(self):
+        head = '<link rel=stylesheet href="/zwk4.css">'
+        text = self.zwk4("s.cssRules[0]; s.cssRules[1].style.setProperty('content', '\" after\"')",
+                         head)
+        self.assertIn("X after", text)
+
+    def test_zwk4_page_rule_is_not_accepted_inside_a_style_rule(self):
+        text = self.zwk4("let r; try { s.cssRules[1].insertRule('@page{}', 0); r = 'inserted'; } "
+                         "catch (e) { r = e.name; } document.body.append(r)")
+        self.assertIn("HierarchyRequestError", text)
+
+    def test_zwk4_mutation_without_reading_the_page_rule(self):
+        text = self.zwk4("s.cssRules[1].style.setProperty('content', '\" after\"')")
+        self.assertIn("X after", text)
+
 
 class CliTests(unittest.TestCase):
     def setUp(self):
