@@ -93,8 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--ready-message", metavar="NAME",
                      help="wait until the page calls window.webkit.messageHandlers.NAME"
                           ".postMessage() (implies --enable-javascript)")
-    doc.add_argument("--no-target-counter", action="store_true",
-                     help="do not resolve target-counter(attr(href), page)")
+    target = doc.add_mutually_exclusive_group()
+    target.add_argument("--target-counter", action="store_true",
+                        help="resolve target-counter(attr(href), page) even when the HTML "
+                             "does not mention it (rules only in same-origin linked, "
+                             "@import-ed or script-adopted style sheets)")
+    target.add_argument("--no-target-counter", action="store_true",
+                        help="do not resolve target-counter(attr(href), page)")
     doc.add_argument("--user-agent", metavar="UA", help="User-Agent sent with every request")
     doc.add_argument("--dpi", type=int,
                      help="print resolution for rasterised content (default: GTK's)")
@@ -238,7 +243,8 @@ def main(argv=None, *, reexec: bool = False) -> int:
             tmp = tmp or tempfile.mkdtemp(prefix="pyzwebkitgtk-cli-")
             out = os.path.join(tmp, "out.pdf")
         with Renderer(policy, page_setup=setup, css_page_size=not args.ignore_css_page,
-                      target_counter=False if args.no_target_counter else "auto",
+                      target_counter=(False if args.no_target_counter
+                                      else True if args.target_counter else "auto"),
                       dpi=args.dpi, user_agent=args.user_agent,
                       ready_message=args.ready_message) as renderer:
             if is_url:

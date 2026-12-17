@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CLI: new `--target-counter` option resolves `target-counter(attr(href), page)`
+  even when the HTML does not mention it (`target_counter=True`), for
+  documents whose rules are only in same-origin linked, `@import`ed or
+  script-adopted style sheets (#10). It cannot be combined with
+  `--no-target-counter`. `--t` no longer abbreviates `--timeout`; spell it out.
 - **Requires ZWebKitGTK 2.54.5-r4 or later** (was r3). Update the fork
   before this release: on r3 a document that has an `@page` rule with margin
   boxes next to a `target-counter` rule aborts the web process.
@@ -16,7 +21,7 @@
     `@media screen` rule no longer gets numbers in print.
   - Rules in linked same-origin style sheets, `@import`ed sheets, adopted
     sheets and open shadow roots now get their numbers. When no rule is in the
-    HTML itself, pass `target_counter=True` (the CLI cannot); cross-origin
+    HTML itself, pass `target_counter=True` (CLI: `--target-counter`); cross-origin
     sheets are skipped.
   - When no rule uses `target-counter`, the page is printed once, without the
     measure pass (`target_counter=True` on such a page included).
