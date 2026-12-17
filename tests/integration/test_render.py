@@ -2,8 +2,10 @@
 
 Run inside the fork's container under a display, e.g. scripts/test-container.sh.
 """
+import base64
 import functools
 import gc
+import hashlib
 import http.server
 import io
 import os
@@ -20,6 +22,7 @@ from pyzwebkitgtk import renderer as renderer_mod
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 MM = 72 / 25.4
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 
 try:
     load()
@@ -54,6 +57,14 @@ class _Server:
                     return
                 if "slow" in self.path:
                     time.sleep(1.0)
+                if self.path.endswith(".ttf"):
+                    with open(FONT, "rb") as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "font/ttf")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 super().do_GET()
 
             def end_headers(self):
@@ -61,6 +72,8 @@ class _Server:
                     self.send_header("Content-Disposition", 'attachment; filename="x.html"')
                 if "setcookie" in self.path:
                     self.send_header("Set-Cookie", "tenant=A; Path=/")
+                if "nocache" in self.path:
+                    self.send_header("Cache-Control", "no-cache")
                 super().end_headers()
 
         self.httpd = http.server.ThreadingHTTPServer(
@@ -326,9 +339,9 @@ class RenderTests(unittest.TestCase):
             with Renderer() as r:                                   # auto, not used: one pass
                 r.render_html("<p>plain</p>", self.out, base_uri=base)
             self.assertEqual(build.call_count, 1)
-            with Renderer(target_counter=True) as r:                # forced
+            with Renderer(target_counter=True) as r:                # forced, no rule: one pass
                 r.render_html("<p>plain</p>", self.out, base_uri=base)
-            self.assertEqual(build.call_count, 2)
+            self.assertEqual(build.call_count, 1)
 
     def test_issue2_unresolved_links_keep_their_content(self):
         html = ('<style>a::after { content: " [p" target-counter(attr(href), page) "]"; }'
@@ -339,6 +352,244 @@ class RenderTests(unittest.TestCase):
         text = self.texts()[0]
         self.assertIn("one [p2]", text)
         self.assertIn("gone [p", text)
+
+    # -- issue #4 --------------------------------------------------------
+    PROBE = ('<style>.toc a::after{content:" p" target-counter(attr(href), page)}'
+             '.toc a.ext::after{content:" (ext)"}h1{break-before:page}</style>'
+             '<div class=toc><a class=ext href="#s1">One</a> <a href="#s2">Two</a></div>'
+             '<h1 id=s1>S1</h1><h1 id=s2>S2</h1>')
+
+    def flat_text(self):
+        return " ".join(" ".join(t.split()) for t in self.texts())
+
+    def test_issue4_more_specific_author_rule_keeps_its_content(self):
+        important = (self.PROBE.replace('.toc a.ext::after{content:" (ext)"}',
+                                        '#x.ext::after{content:" (ext)" !important}')
+                     .replace("class=ext href", "id=x class=ext href"))
+        for name, html in (("specificity", self.PROBE), ("author !important", important)):
+            with self.subTest(name), Renderer() as r:
+                r.render_html(html, self.out)
+                self.assertIn("One (ext) Two p3", self.flat_text())
+
+    def test_issue4_more_specific_author_rule_keeps_its_content_by_url(self):
+        self.render("tc_specific.html")
+        self.assertIn("One (ext) Two p3", self.flat_text())
+
+    def test_issue4_override_does_not_grow_with_links_times_selectors(self):
+        n = 15_000
+        html = ("<style>" + ",".join(f".table-of-contents-{j} a::after" for j in range(4))
+                + '{content:" p" target-counter(attr(href), page)}#end{break-before:page}</style>'
+                + "<div class='" + " ".join(f"table-of-contents-{j}" for j in range(4)) + "'>" + "".join(f'<a href="#s{i}">x</a> ' for i in range(n))
+                + "</div><div id=end>" + "".join(f"<span id=s{i}>.</span>" for i in range(n))
+                + "</div>")
+        with Renderer(Policy(timeout=60)) as r:
+            try:
+                r.render_html(html, self.out)
+            except RenderError as exc:
+                self.fail(f"render failed: {exc}")
+        self.assertRegex(" ".join(self.texts()[0].split()), r"x p([2-9]|\d\d+)")   # targets follow a break
+
+    def test_issue4_descendant_without_href_gets_no_page_number(self):
+        html = self.PROBE.replace(".toc a::after", ".toc a::after,.toc a span::after").replace(
+            ">Two<", ">Two<span>i</span><")
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertIn("Twoi p p3", self.flat_text())
+
+    def test_issue4_measure_pass_lays_out_the_generated_content(self):
+        # The ::after box is 250mm tall only while its content is valid: the
+        # measure pass must lay it out, or the target moves up a page.
+        html = ('<style>@page{size:A5;margin:10mm}.toc a::after{display:block;height:250mm;'
+                'content:" p" target-counter(attr(href), page)}</style>'
+                '<p class=toc><a href="#t">Go</a></p><h1 id=t>TARGET</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        texts = self.texts()
+        page = next(i for i, t in enumerate(texts, 1) if "TARGET" in t)
+        self.assertGreater(page, 1)
+        self.assertIn(f"p{page}", " ".join(texts[0].split()))
+
+    def test_issue4_media_conditions_and_nesting_apply(self):
+        rule = '.toc a::after{content:" p" target-counter(attr(href), page)}'
+        for name, css, expected in (("@media print", "@media print{%s}" % rule, "Two p3"),
+                                    ("@media screen", "@media screen{%s}" % rule, "Two S1"),
+                                    ("nesting", ".toc{& " + rule[5:] + "}", "Two p3")):
+            with self.subTest(name), Renderer() as r:
+                r.render_html(f"<style>{css} h1{{break-before:page}}</style><div class=toc>"
+                              '<a href="#s2">Two</a></div><h1 id=s1>S1</h1><h1 id=s2>S2</h1>',
+                              self.out)
+                self.assertIn(expected, self.flat_text())
+
+    def test_issue4_xhtml_with_style_in_a_comment_prints_its_numbers(self):
+        self.render("tc_xhtml.xhtml")
+        self.assertIn("One p2 Chapter", self.flat_text())
+
+    def test_issue4_srcdoc_iframe_style_keeps_its_other_text(self):
+        html = ('<style>h1{break-before:page}.toc a::after{content:" p" '
+                'target-counter(attr(href), page)}</style>'
+                '<div class=toc><a href="#s1">One</a></div>'
+                '<iframe width=400 height=200 srcdoc="<style>a::after{content:\' inner\' '
+                'target-counter(attr(href), page)}</style><a href=#z>In</a><p id=z>Z</p>">'
+                '</iframe><h1 id=s1>S1</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        text = self.flat_text()
+        self.assertIn("One p2", text)
+        self.assertIn("In inner", text)
+
+    def test_issue4_page_scripts_run_once(self):
+        ran = lambda: sum("tc-script-ran" in p for p in SERVER.requests)  # noqa: E731
+        before = ran()
+        self.render("tc_script.html", policy=Policy(javascript=True, timeout=15))
+        self.assertIn("One p2", self.flat_text())
+        self.assertEqual(ran() - before, 1)
+
+    def fetched(self, name):
+        return sum(p.split("?")[0] == f"/{name}" for p in SERVER.requests)
+
+    def test_issue4_nocache_import_and_font_are_fetched_once(self):
+        base = f"{SERVER.origin}/"
+        with self.subTest("@import"), Renderer() as r:
+            before = self.fetched("tc_break_nocache_slow.css")
+            r.render_html('<style>@import url(tc_break_nocache_slow.css);.toc a::after{content:'
+                          '" p" target-counter(attr(href), page)}</style><div class=toc>'
+                          '<a href="#s1">One</a> <a href="#s2">Two</a></div>'
+                          '<h1 id=s1>S1</h1><h1 id=s2>S2</h1>', self.out, base_uri=base)
+            self.assertIn("One p2 Two p3", self.flat_text())
+            self.assertEqual(self.fetched("tc_break_nocache_slow.css") - before, 1)
+        if not os.path.exists(FONT):
+            self.skipTest(f"{FONT} missing")
+        with self.subTest("@font-face"), Renderer() as r:
+            before = self.fetched("tc_nocache_slow.ttf")
+            r.render_html('<style>@page{size:A5;margin:10mm}@font-face{font-family:Probe;'
+                          'src:url(tc_nocache_slow.ttf);size-adjust:400%;font-display:block}'
+                          '.big{font-family:Probe,serif}.toc a::after{content:" p" '
+                          'target-counter(attr(href), page)}</style><div class=toc>'
+                          '<a href="#t">Go</a></div><p class=big>' + " ".join(["wordy"] * 400)
+                          + '</p><h1 id=t>TARGET</h1>', self.out, base_uri=base)
+            texts = self.texts()
+            page = next(i for i, t in enumerate(texts, 1) if "TARGET" in t)
+            self.assertGreater(page, 10)            # the font applied
+            self.assertIn(f"Go p{page}", " ".join(texts[0].split()))
+            self.assertEqual(self.fetched("tc_nocache_slow.ttf") - before, 1)
+
+    def test_issue4_hash_csp_keeps_the_sheet(self):
+        style = self.PROBE[len("<style>"):self.PROBE.index("</style>")]
+        digest = base64.b64encode(hashlib.sha256(style.encode()).digest()).decode()
+        html = (f'<meta http-equiv="Content-Security-Policy" content="style-src '
+                f"'sha256-{digest}'\">" + self.PROBE)
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertEqual(len(self.texts()), 3)      # the sheet applied
+        self.assertIn("Two p3", self.flat_text())
+
+    def test_issue4_replace_state_keeps_relative_urls(self):
+        html = ('<style>@import url(tc_break.css);.toc a::after{content:" p" '
+                'target-counter(attr(href), page)}</style><div class=toc><a href="#s1">One</a> '
+                '<a href="#s2">Two</a></div><h1 id=s1>S1</h1><h1 id=s2>S2</h1>'
+                '<script>history.replaceState(null, "", "/sub/dir/moved.html")</script>')
+        with Renderer(Policy(javascript=True)) as r:
+            r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+        self.assertIn("One p2 Two p3", self.flat_text())
+
+    def test_issue4_page_script_cssom_edits_survive(self):
+        html = ('<style id=st>.toc a::after{content:" p" target-counter(attr(href), page)}'
+                '.y::after{content:" plain"}h1{break-before:page}</style>'
+                '<div class=toc><a href="#s1">One</a></div><p class=x>X</p><p class=y>Y</p>'
+                '<h1 id=s1>S1</h1><script>const s = document.getElementById("st").sheet;'
+                's.cssRules[1].style.content = "\\" EDITED\\"";'
+                's.insertRule(".x::after{content:\\" INSERTED\\"}", 0)</script>')
+        with Renderer(Policy(javascript=True)) as r:
+            r.render_html(html, self.out)
+        text = self.flat_text()
+        self.assertIn("One p2", text)
+        self.assertIn("X INSERTED", text)
+        self.assertIn("Y EDITED", text)
+
+    def test_issue4_shadow_root_style_gets_its_number(self):
+        html = ('<div class=toc><template shadowrootmode=open><style>a::after{content:" p" '
+                'target-counter(attr(href), page)}</style><a href="#s1">One</a></template></div>'
+                '<h1 id=s1 style="break-before:page">S1</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertIn("One p2", self.flat_text())
+
+    def test_issue4_target_counter_in_a_css_string_stays_text(self):
+        html = ('<style>h1{break-before:page}.toc a::after{content:" p" '
+                'target-counter(attr(href), page)}.n::before{content:"use '
+                'target-counter(attr(href), page) here"}</style><div class=toc>'
+                '<a href="#s1">One</a></div><p class=n></p><h1 id=s1>S1</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        text = self.flat_text()
+        self.assertIn("One p2", text)
+        self.assertIn("use target-counter(attr(href), page) here", text)
+
+    def test_issue4_page_margin_box_beside_target_counter_renders(self):
+        html = ('<style>@page{@bottom-center{content:"margin"}}h1{break-before:page}'
+                '.toc a::after{content:" p" target-counter(attr(href), page)}</style>'
+                '<div class=toc><a href="#s1">One</a></div><h1 id=s1>S1</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertIn("One p2", self.flat_text())
+
+    def test_issue4_case_and_whitespace_variants_are_rewritten(self):
+        html = self.PROBE.replace("target-counter(attr(href), page)",
+                                  "TARGET-Counter( attr( href ) ,  page )")
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertIn("One (ext) Two p3", self.flat_text())
+
+    def test_issue4_style_attribute_only_prints_once(self):
+        html = ('<p style="content: target-counter(attr(href), page)">plain</p>')
+        with mock.patch.object(renderer_mod, "print_to_pdf",
+                               wraps=renderer_mod.print_to_pdf) as printed:
+            with Renderer() as r:
+                r.render_html(html, self.out)
+        self.assertEqual(printed.call_count, 1)
+        self.assertIn("plain", self.flat_text())
+
+    def test_issue4_linked_sheet_gets_its_numbers_when_forced(self):
+        html = ('<link rel=stylesheet href="tc_linked.css"><div class=toc><a href="#s1">One</a> '
+                '<a href="#s2">Two</a></div><h1 id=s1>S1</h1><h1 id=s2>S2</h1>')
+        with Renderer(target_counter=True) as r:
+            r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+        self.assertIn("One p2 Two p3", self.flat_text())
+
+    def test_issue4_imported_and_adopted_sheets_get_their_numbers_when_forced(self):
+        body = ('<div class=toc><a href="#s1">One</a> <a href="#s2">Two</a></div>'
+                '<h1 id=s1>S1</h1><h1 id=s2>S2</h1>')
+        adopt = ('<script>const s = new CSSStyleSheet(); s.replaceSync(".toc a::after{content:'
+                 '\\" p\\" target-counter(attr(href), page)} h1{break-before:page}");'
+                 'document.adoptedStyleSheets = [s]</script>')
+        for name, html, policy in (
+                ("@import", "<style>@import url(tc_linked.css);</style>" + body, None),
+                ("adopted", body + adopt, Policy(javascript=True))):
+            with self.subTest(name), Renderer(policy, target_counter=True) as r:
+                r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+                self.assertIn("One p2 Two p3", self.flat_text())
+
+    def test_issue4_cross_origin_sheet_is_skipped(self):
+        html = (f'<link rel=stylesheet href="{OTHER.origin}/tc_linked.css"><style>.toc a::after'
+                '{content:" q" target-counter(attr(href), page)}</style><div class=toc>'
+                '<a href="#s1">One</a> <a href="#s2">Two</a></div><h1 id=s1>S1</h1><h1 id=s2>S2</h1>')
+        with Renderer() as r:
+            try:
+                r.render_html(html, self.out, base_uri=f"{SERVER.origin}/")
+            except RenderError as exc:
+                self.fail(f"render failed: {exc}")
+        self.assertIn("One q2 Two q3", self.flat_text())
+
+    def test_issue4_named_elements_do_not_hide_the_style_sheets(self):
+        for extra in ("<form name=styleSheets></form>", "<img name=querySelectorAll>",
+                      "<form><input name=shadowRoot></form>", "<img name=adoptedStyleSheets>"):
+            with self.subTest(extra), Renderer() as r:
+                try:
+                    r.render_html(self.PROBE.replace("<div class=toc>", extra + "<div class=toc>"),
+                                  self.out)
+                except RenderError as exc:
+                    self.fail(f"render failed: {exc}")
+                self.assertIn("Two p3", self.flat_text())
 
     def test_issue2_cookies_do_not_survive_jobs(self):
         with Renderer() as r:

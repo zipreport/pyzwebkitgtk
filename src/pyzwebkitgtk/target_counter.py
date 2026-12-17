@@ -1,14 +1,17 @@
 """Two-pass ``target-counter(attr(href), page)`` helpers (pure Python).
 
-WebKit does not resolve ``target-counter()`` during layout. The renderer prints
-once in measure-only mode, reads the ``element-id page`` map the fork writes,
-then prints again with a user style sheet that replaces each
-``target-counter(attr(href), page)`` with the resolved page number, scoped to
-the selectors that used it.
+WebKit does not resolve ``target-counter()`` during layout. The renderer
+rewrites each ``target-counter(attr(href), page)`` in the document's parsed
+style rules to ``var(--zwebkit-tc)`` (``REWRITE_SCRIPT``), prints once
+in measure-only mode with ``PLACEHOLDER_SHEET``, reads the ``element-id page``
+map the fork writes, then prints again with a user style sheet that sets the
+property to the resolved page number on each linking element. The author's own
+rules carry the number, so the author cascade decides which content applies.
 
 The scanners are linear in the document size: documents are untrusted.
 """
 import html
+import json
 import re
 from urllib.parse import unquote
 
@@ -20,6 +23,68 @@ _STYLE_CLOSE = re.compile(r"</style", re.I)
 _HREF_ATTR = re.compile(r"""\bhref\s*=\s*(["'])(#[^"']*)\1""", re.I)
 # Upper bound for the override style sheet build_overrides() returns.
 MAX_OVERRIDE_BYTES = 4 * 1024 * 1024
+# The custom property the rewritten rules read the page number from.
+PAGE_PROPERTY = "--zwebkit-tc"
+# The fork draws an unresolved target-counter as one space: the measure pass
+# lays out the same. On every element, so a link's descendants do not inherit
+# its number.
+PLACEHOLDER_SHEET = f'*{{{PAGE_PROPERTY}:" "}}'
+# Run in the page (a script world of its own) before the measure pass: edits
+# the parsed rules through the CSSOM (style sheets, @import, grouping and
+# nested rules, adopted sheets, open shadow roots), so no sheet is re-parsed or
+# fetched again. Text inside CSS strings is kept; cross-origin sheets, whose
+# rules cannot be read, are skipped. No var() fallback: one holding
+# target-counter() makes the fork drop the whole content. Returns how many
+# declarations it changed.
+REWRITE_SCRIPT = rf"""(() => {{
+  const re = new RegExp({json.dumps(_TARGET.pattern)}, "gi");
+  const strings = /("(?:[^"\\]|\\.)*")/;
+  // Built-ins are read through the prototypes: named elements of the document
+  // (<form name=styleSheets>, <input name=shadowRoot>) shadow them on the
+  // objects themselves, in this script world too.
+  const getter = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const sheets = new Map([[Document.prototype, getter(Document.prototype, "styleSheets")],
+                          [ShadowRoot.prototype, getter(ShadowRoot.prototype, "styleSheets")]]);
+  const adopted = new Map([[Document.prototype, getter(Document.prototype, "adoptedStyleSheets")],
+                           [ShadowRoot.prototype, getter(ShadowRoot.prototype, "adoptedStyleSheets")]]);
+  const all = new Map([[Document.prototype, Document.prototype.querySelectorAll],
+                       [ShadowRoot.prototype, DocumentFragment.prototype.querySelectorAll]]);
+  const shadowRoot = getter(Element.prototype, "shadowRoot");
+  const seen = new Set();
+  let n = 0;
+  function rules(list) {{
+    for (const r of list) {{
+      if (r.style) {{
+        const v = r.style.getPropertyValue("content");
+        const u = v.split(strings)
+          .map((part, i) => i % 2 ? part : part.replace(re, "var({PAGE_PROPERTY})")).join("");
+        if (u !== v) {{
+          r.style.setProperty("content", u, r.style.getPropertyPriority("content"));
+          n++;
+        }}
+      }}
+      if (r.styleSheet) sheet(r.styleSheet);
+      if (r.cssRules) rules(r.cssRules);
+    }}
+  }}
+  function sheet(s) {{
+    if (seen.has(s)) return;
+    seen.add(s);
+    let list;
+    try {{ list = s.cssRules; }} catch (e) {{ return; }}
+    rules(list);
+  }}
+  function root(r, proto) {{
+    for (const s of sheets.get(proto).call(r)) sheet(s);
+    for (const s of adopted.get(proto).call(r)) sheet(s);
+    for (const el of all.get(proto).call(r, "*")) {{
+      const inner = shadowRoot.call(el);
+      if (inner) root(inner, ShadowRoot.prototype);
+    }}
+  }}
+  root(document, Document.prototype);
+  return n;
+}})()"""
 
 
 def uses_target_counter(text: str) -> bool:
@@ -89,17 +154,6 @@ def _flat_rules(css):
             yield parts[i - 1], parts[i + 1]
 
 
-def _strip_important(value):
-    """``value`` without a trailing ``!important`` (no regex: runs of spaces
-    make a backtracking pattern quadratic)."""
-    head = value.rstrip()
-    if head[-9:].lower() == "important":
-        bang = head[:-9].rstrip()
-        if bang.endswith("!"):
-            return bang[:-1].rstrip()
-    return value
-
-
 def _split_selectors(prelude):
     """Split a selector list on top-level commas (not inside ``:is(a, b)``)."""
     parts, depth, start = [], 0, 0
@@ -159,33 +213,23 @@ def read_page_map(path: str) -> dict[str, int]:
 
 
 def build_overrides(html_text: str, page_map: dict[str, int]) -> str:
-    """User style sheet text resolving target-counter for every linked id: one
-    rule per resolved link and selector, the page number in place.
+    """User style sheet text for the pass after ``REWRITE_SCRIPT``: the
+    placeholder, then the page number on each element linking to a resolved id
+    (one rule per link, whatever the selectors).
 
-    Raises ``ValueError`` once the sheet would exceed ``MAX_OVERRIDE_BYTES``
-    (links times selectors can grow quadratically with the document).
+    Raises ``ValueError`` once the sheet would exceed ``MAX_OVERRIDE_BYTES``.
     """
-    stripped = {}       # per author rule (its selectors share one content string)
-    rules = []
-    for base, pseudo, content in find_rules(html_text):
-        if id(content) not in stripped:
-            stripped[id(content)] = _strip_important(content)
-        rules.append((base, pseudo, stripped[id(content)]))
-    out = []
-    size = 0
+    out = [PLACEHOLDER_SHEET]
+    size = len(PLACEHOLDER_SHEET)
     for href, element_id in href_targets(html_text):
         page = page_map.get(element_id)
         if page is None:
             continue
-        number = css_string(str(page))
-        target = css_string(href)
-        for base, pseudo, content in rules:
-            value = _TARGET.sub(lambda _m: number, content)
-            line = f"{base}[href={target}]{pseudo}{{content:{value} !important}}"
-            size += len(line) + 1
-            if size > MAX_OVERRIDE_BYTES:
-                raise ValueError(f"target-counter overrides exceed {MAX_OVERRIDE_BYTES} bytes")
-            out.append(line)
+        line = f"[href={css_string(href)}]{{{PAGE_PROPERTY}:{css_string(str(page))}}}"
+        size += len(line) + 1
+        if size > MAX_OVERRIDE_BYTES:
+            raise ValueError(f"target-counter overrides exceed {MAX_OVERRIDE_BYTES} bytes")
+        out.append(line)
     return "\n".join(out)
 
 
