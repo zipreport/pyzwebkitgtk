@@ -106,7 +106,7 @@ context manager, from the thread that created it.
 | `policy` | `Policy`; default `Policy()` |
 | `page_setup` | default `PageSetup` for every job; default `PageSetup()` (A4) |
 | `css_page_size` | let the document's `@page` size/margins override `page_setup` |
-| `target_counter` | `"auto"`, `True` or `False`: resolve `target-counter(attr(href), page)` with two prints |
+| `target_counter` | `"auto"`, `True` or `False`: resolve `target-counter(attr(href), page)` with two prints. `"auto"` looks for it in the document's HTML; `True` looks in the style sheets even when the HTML does not mention it. A page with no such rule prints once |
 | `dpi` | print resolution for rasterised content |
 | `user_agent` | User-Agent string for document requests |
 | `ready_message` | name of a script message handler the page posts to when ready; requires `Policy(javascript=True)` |
@@ -183,19 +183,32 @@ custom pipeline (e.g. your own WebView with `print_to_pdf`) can reuse them.
 | `find_rules(html)` | `(base_selector, pseudo, content)` for each `<style>` selector that uses it |
 | `href_targets(html)` | unique `(href, element_id)` pairs of `<a href="#...">` links |
 | `read_page_map(path)` | `{element_id: page}` from the fork's dump; `{}` if missing |
-| `build_overrides(html, page_map)` | user style sheet text: one `content` rule per resolved link and selector; `ValueError` past `MAX_OVERRIDE_BYTES` (4 MiB) |
+| `build_overrides(html, page_map)` | user style sheet text for the final print: `PLACEHOLDER_SHEET`, then `--zwebkit-tc` set to the page number on each element linking to a resolved id (one rule per link); `ValueError` past `MAX_OVERRIDE_BYTES` (4 MiB) |
 | `css_string(text)` | `text` quoted as a CSS string (control characters hex-escaped) |
+
+| Constant | Value |
+|---|---|
+| `PAGE_PROPERTY` | `"--zwebkit-tc"`, the custom property the rewritten rules read the page number from |
+| `REWRITE_SCRIPT` | JavaScript that rewrites each `target-counter(attr(href), page)` in the document's parsed style rules (same-origin sheets, `@import`, grouping and nested rules, adopted sheets, open shadow roots) to `var(--zwebkit-tc)` through the CSSOM, and returns how many declarations it changed; evaluate it in a script world of your own before the measure pass (needs ZWebKitGTK 2.54.5-r4 or later) |
+| `PLACEHOLDER_SHEET` | user style sheet text giving every element the one-space placeholder the fork draws for an unresolved `target-counter`; add it for the measure pass |
 
 Example with your own view:
 
 ```python
 from pyzwebkitgtk import print_to_pdf, target_counter as tc
 
+def user_sheet(css):
+    return WebKit.UserStyleSheet.new(css, WebKit.UserContentInjectedFrames.TOP_FRAME,
+                                     WebKit.UserStyleLevel.USER, None, None)
+
+ucm = view.get_user_content_manager()
+# after the load; wait for the result before printing
+view.evaluate_javascript(tc.REWRITE_SCRIPT, -1, "my-world", None, None, on_done)
+placeholders = user_sheet(tc.PLACEHOLDER_SHEET)
+ucm.add_style_sheet(placeholders)
 print_to_pdf(view, "/tmp/measure.pdf", measure_only=True, target_pages_file=map_file)
-css = tc.build_overrides(html, tc.read_page_map(map_file))
-sheet = WebKit.UserStyleSheet.new(css, WebKit.UserContentInjectedFrames.TOP_FRAME,
-                                  WebKit.UserStyleLevel.USER, None, None)
-view.get_user_content_manager().add_style_sheet(sheet)
+ucm.remove_style_sheet(placeholders)
+ucm.add_style_sheet(user_sheet(tc.build_overrides(html, tc.read_page_map(map_file))))
 print_to_pdf(view, "out.pdf")
 ```
 

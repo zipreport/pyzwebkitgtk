@@ -1,4 +1,5 @@
 """Unit tests for pyzwebkitgtk.target_counter (pure Python, no GI needed)."""
+import json
 import os
 import tempfile
 import time
@@ -38,15 +39,31 @@ class TargetCounterTests(unittest.TestCase):
         self.assertEqual(T.href_targets(TOC),
                          [("#one", "one"), ("#two&b", "two&b"), ("#a%20b", "a b")])
 
-    def test_overrides_only_for_rule_selectors(self):
+    def test_overrides_set_the_page_property_per_resolved_link(self):
         css = T.build_overrides(TOC, {"one": 4, "a b": 7})
         self.assertEqual(css.splitlines(), [
-            '.toc a[href="#one"]::after{content:leader(\'.\') "4" !important}',
-            '.toc a[href="#one"]::before{content:leader(\'.\') "4" !important}',
-            '.toc a[href="#a%20b"]::after{content:leader(\'.\') "7" !important}',
-            '.toc a[href="#a%20b"]::before{content:leader(\'.\') "7" !important}',
+            '*{--zwebkit-tc:" "}',
+            '[href="#one"]{--zwebkit-tc:"4"}',
+            '[href="#a%20b"]{--zwebkit-tc:"7"}',
         ])
-        self.assertEqual(T.build_overrides(TOC, {}), "")
+        self.assertEqual(T.build_overrides(TOC, {}), '*{--zwebkit-tc:" "}')
+
+    def test_issue4_overrides_do_not_grow_with_links_times_selectors(self):
+        n = 15_000
+        html = ("<style>" + ",".join(f".c{j} a::after" for j in range(4))
+                + "{content:leader('.') target-counter(attr(href), page)}</style>"
+                + "".join(f'<a href="#s{i}">x</a>' for i in range(n)))
+        css = T.build_overrides(html, {f"s{i}": i for i in range(n)})
+        self.assertEqual(len(css.splitlines()), n + 1)
+        self.assertLess(len(css), 40 * n)
+
+    def test_issue4_rewrite_script_uses_the_target_pattern(self):
+        script = T.REWRITE_SCRIPT
+        args = script[script.index("new RegExp(") + len("new RegExp("):]
+        source, end = json.JSONDecoder().raw_decode(args)
+        flags, _ = json.JSONDecoder().raw_decode(args[end:].lstrip(", "))
+        self.assertEqual(source, T._TARGET.pattern)
+        self.assertEqual(sorted(flags), ["g", "i"])
 
     def test_css_string_escapes(self):
         self.assertEqual(T.css_string('a"b\\c\nd'), '"a\\"b\\\\c\\a d"')
@@ -67,17 +84,15 @@ class TargetCounterTests(unittest.TestCase):
                 self.assertLess(time.perf_counter() - started, 1.0, name)
 
     def test_issue2_override_size_is_bounded(self):
-        k = 1000
-        html = ("<style>" + ",".join(f".c{i} a::after" for i in range(k))
-                + "{content:target-counter(attr(href), page)}</style>"
-                + "".join(f'<a href="#s{i}">x</a>' for i in range(k)))
+        k, long = 1000, "y" * 5000
+        html = ("<style>a::after{content:target-counter(attr(href), page)}</style>"
+                + "".join(f'<a href="#s{i}{long}">x</a>' for i in range(k)))
         started = time.perf_counter()
         with self.assertRaisesRegex(ValueError, "exceed"):
-            T.build_overrides(html, {f"s{i}": i for i in range(k)})
+            T.build_overrides(html, {f"s{i}{long}": i for i in range(k)})
         self.assertLess(time.perf_counter() - started, 2.0)
-        css = T.build_overrides(html[:html.index(",.c1 ")] + html[html.index("{content"):],
-                                {"s0": 1})                  # one selector, one link: fine
-        self.assertEqual(css, '.c0 a[href="#s0"]::after{content:"1" !important}')
+        css = T.build_overrides(html, {f"s0{long}": 1})       # one resolved link: fine
+        self.assertEqual(css.splitlines()[1], f'[href="#s0{long}"]{{--zwebkit-tc:"1"}}')
 
     def test_issue2_non_ascii_text_before_style(self):
         html = ("<title>İçindekiler İİİ</title><style>.toc a::after"

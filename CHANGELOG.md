@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **Requires ZWebKitGTK 2.54.5-r4 or later** (was r3). Update the fork
+  before this release: on r3 a document that has an `@page` rule with margin
+  boxes next to a `target-counter` rule aborts the web process.
+- `target-counter(attr(href), page)` page numbers now go through the
+  document's own rules (#4). Before the measure pass the renderer changes each
+  one in the document's parsed style rules to `var(--zwebkit-tc)` through the
+  CSSOM, from a script world of its own, and the second pass sets that
+  property on each resolved link. No sheet is parsed or fetched again.
+  - A more specific or `!important` author rule that sets other `content` on a
+    link now keeps it; it used to be replaced by the page number.
+  - `@media` conditions and CSS nesting around the rule now apply. An
+    `@media screen` rule no longer gets numbers in print.
+  - Rules in linked same-origin style sheets, `@import`ed sheets, adopted
+    sheets and open shadow roots now get their numbers. When no rule is in the
+    HTML itself, pass `target_counter=True` (the CLI cannot); cross-origin
+    sheets are skipped.
+  - When no rule uses `target-counter`, the page is printed once, without the
+    measure pass (`target_counter=True` on such a page included).
+  - The override sheet grows with the links only. 15,000 links in a
+    4-selector rule used to fail with `RenderError`.
+  - With JavaScript on, a page script that re-parses or replaces a style
+    sheet after the load (on `beforeprint` or `afterprint`, for example)
+    drops the rewritten rules: those links print without numbers.
+  - The custom property `--zwebkit-tc` is reserved.
+  - **Breaking, custom pipelines:** `target_counter.build_overrides` now
+    returns the property sheet. It numbers only a document that has run the new
+    `target_counter.REWRITE_SCRIPT` and was measured with the new
+    `target_counter.PLACEHOLDER_SHEET`. `docs/api.md` shows the sequence.
+
 - A document whose script navigates while the document is parsed (setting
   `location`, submitting a form, …) now fails the render with `RenderError`
   ("navigated away before it finished loading"). It used to print silently,

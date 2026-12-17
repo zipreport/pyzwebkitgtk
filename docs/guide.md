@@ -42,7 +42,7 @@ use, so pure helpers and tests run on machines without WebKitGTK.
 You need:
 
 - a ZWebKitGTK build or install that includes the `zwebkit-*` print settings
-  (ZWebKitGTK 2.54.5-r3 or later). Stock WebKitGTK ignores them: PDFs still render,
+  (ZWebKitGTK 2.54.5-r4 or later). Stock WebKitGTK ignores them: PDFs still render,
   but CSS page sizes are not applied and target-counter fails with "the web
   process wrote no page map";
 - PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`);
@@ -152,11 +152,28 @@ for margin boxes, running content, footnotes and their gaps.
 WebKit does not resolve `target-counter(attr(href), page)` during layout. The
 renderer resolves the common table-of-contents pattern in two prints:
 
-1. a **measure pass** paginates without painting and has the fork write an
-   `element-id page` map to a temp file;
-2. the renderer adds a user style sheet that replaces each
-   `target-counter(attr(href), page)` with the page number, only on the
-   selectors that used it, then prints the already-loaded page again.
+1. in a script world of its own (it runs with the document's JavaScript off
+   too), the renderer changes each `target-counter(attr(href), page)` in the
+   document's parsed style rules to `var(--zwebkit-tc)`, a custom property.
+   It edits the rules through the CSSOM, so no sheet is parsed or fetched
+   again. When no rule uses it, the page is printed once;
+2. a **measure pass**, with a user style sheet that sets that property to one
+   space everywhere (what the fork draws for an unresolved `target-counter`),
+   paginates without painting and has the fork write an `element-id page` map
+   to a temp file;
+3. the renderer sets `--zwebkit-tc` to the page number on each element that
+   links to a resolved id, then prints the loaded page again.
+
+The document's own rules carry the numbers, so its cascade applies as written:
+a more specific rule, or an `!important` one, that sets other `content` on the
+same link keeps it, and `@media` conditions and CSS nesting around the rule
+apply. Changes a page script made to the style sheets are kept, and text
+inside a CSS string stays as written. With JavaScript on, a script that
+re-parses or replaces a style sheet once the page has loaded (on
+`beforeprint` or `afterprint`, for example) drops the rewritten rules, and the
+links it styles print without numbers. The property name `--zwebkit-tc` is
+reserved for this. On ZWebKitGTK before 2.54.5-r4, editing a style sheet that
+holds an `@page` rule with margin boxes aborts the web process.
 
 ```css
 .toc a::after { content: " p. " target-counter(attr(href), page); }
@@ -170,17 +187,23 @@ renderer resolves the common table-of-contents pattern in two prints:
 
 `Renderer(target_counter=...)` controls it: `"auto"` (default) runs the two
 passes when the document's HTML contains `target-counter(attr(href), page)`;
-`True` always runs them; `False` never does.
+`True` always looks for the rules in the style sheets, and runs the two
+passes when it finds one; `False` never does. `"auto"` reads only the HTML:
+when no rule is in the HTML itself (linked or `@import`ed sheets, sheets a
+script adopts), pass `True`. The CLI always uses `"auto"` (or `False` with
+`--no-target-counter`).
 
-Supported: rules in the document's `<style>` blocks whose selector ends in
-`::after` / `::before` (or `:after` / `:before`), on `<a href="#id">` links.
+Supported: rules in the document's style sheets (`<style>` elements, linked
+same-origin sheets, `@import`, `@media`, `@supports` and `@layer` blocks, CSS
+nesting, adopted sheets and open shadow roots), on `<a>` links whose quoted
+`href="#id"` is in the document's HTML, through `::after` / `::before`.
 Other text in the same `content` value is kept; a link whose target is not
-found keeps the document's own `content` (WebKit renders the unresolved
-`target-counter` as nothing).
+found keeps the document's own `content`, with a one-space placeholder where
+the number would be.
 
-Not supported: rules in linked stylesheets, conditions such as
-`@media screen` or CSS nesting around the rule (they are not evaluated),
-`leader()` (WebKit rejects the whole `content` declaration),
+Not supported: rules in cross-origin style sheets (their rules cannot be
+read), in closed shadow roots or inside frames, `leader()` (WebKit rejects the
+whole `content` declaration),
 `target-text()` / `target-counters()`, and targets inside margin boxes. The
 numbers come from the measure pass; if inserting them changes pagination (a
 TOC line wraps), they can be off by the shift.

@@ -57,9 +57,11 @@ with Renderer(policy) as r:
   force the `PageSetup`.
 - **`target-counter(attr(href), page)`** is resolved with a measure-only pass
   plus a second print (`target_counter="auto"` detects it in the document HTML;
-  `True`/`False` force it). Only the selectors that use it get page numbers.
-  The rules must be in the document's `<style>` blocks; `@media` conditions and
-  CSS nesting around them are not evaluated.
+  `True`/`False` force it). The document's own rules carry the numbers, so
+  its cascade applies as written. The rules can be in any same-origin style
+  sheet of the document, including linked ones and open shadow roots; when no
+  rule is in the HTML itself (linked or `@import`ed sheets, sheets a script
+  adopts), pass `target_counter=True`.
 - **Security defaults**: JavaScript off, ephemeral network session, the main
   frame cannot navigate away from the requested document (iframes still load),
   the view is reset to `about:blank` and website data cleared between jobs, new windows and downloads
@@ -98,7 +100,7 @@ your own views, the map file must be in a directory registered with
 ## Requirements
 
 - A ZWebKitGTK build or install (`libwebkitgtk-6.0`, `WebKit-6.0.typelib`,
-  helper processes, injected bundle), 2.54.5-r3 or later: the `zwebkit-*`
+  helper processes, injected bundle), 2.54.5-r4 or later: the `zwebkit-*`
   print settings used here need it; stock WebKitGTK ignores them.
 - PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`).
 - A display (`xvfb-run -a` when headless).

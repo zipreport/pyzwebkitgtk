@@ -81,7 +81,8 @@ class Renderer:
     Use from a single thread (the GTK main thread); for parallelism run one
     renderer per process. ``target_counter``: ``"auto"`` resolves
     ``target-counter(attr(href), page)`` when the document's HTML uses it,
-    ``True``/``False`` force it on/off.
+    ``True`` looks for it in the style sheets whatever the HTML says, ``False``
+    turns it off.
     """
 
     def __init__(self, policy: Policy | None = None, *, page_setup: PageSetup | None = None,
@@ -207,32 +208,47 @@ class Renderer:
         measure_pdf = os.path.join(self._tmpdir, "measure.pdf")
         if os.path.exists(page_map_file):
             os.remove(page_map_file)
-        print_to_pdf(view, measure_pdf, timeout=_remaining(deadline), measure_only=True,
-                     target_pages_file=page_map_file, **options)
-        os.remove(measure_pdf)
-        if not os.path.exists(page_map_file):
-            raise RenderError("target-counter: the web process wrote no page map "
-                              "(not ZWebKitGTK, or its sandbox cannot write the map directory)")
-        self._check_deadline(deadline)
-        try:
-            page_map = target_counter.read_page_map(page_map_file)
-        finally:
-            os.remove(page_map_file)      # nothing of this job stays in the sandbox grant
-        self._check_deadline(deadline)
-        try:
-            overrides = target_counter.build_overrides(html_text, page_map)
-        except ValueError as exc:
-            raise RenderError(f"target-counter: {exc}") from None
-        self._check_deadline(deadline)
-        WebKit = self._rt.WebKit
-        sheet = WebKit.UserStyleSheet.new(overrides, WebKit.UserContentInjectedFrames.TOP_FRAME,
-                                          WebKit.UserStyleLevel.USER, None, None)
+        # The document's own rules read the number from a custom property, so
+        # the author cascade decides which content applies.
+        changed = self._isolated_eval(view, target_counter.REWRITE_SCRIPT, deadline,
+                                      "rewriting target-counter").to_int32()
+        if not changed:
+            # No rule reads a page number: nothing to measure.
+            print_to_pdf(view, out, timeout=_remaining(deadline), **options)
+            return
+        sheet = self._user_sheet(target_counter.PLACEHOLDER_SHEET)
         self._ucm.add_style_sheet(sheet)
         try:
+            print_to_pdf(view, measure_pdf, timeout=_remaining(deadline), measure_only=True,
+                         target_pages_file=page_map_file, **options)
+            os.remove(measure_pdf)
+            if not os.path.exists(page_map_file):
+                raise RenderError("target-counter: the web process wrote no page map "
+                                  "(not ZWebKitGTK, or its sandbox cannot write the map "
+                                  "directory)")
+            self._check_deadline(deadline)
+            try:
+                page_map = target_counter.read_page_map(page_map_file)
+            finally:
+                os.remove(page_map_file)      # nothing of this job stays in the sandbox grant
+            self._check_deadline(deadline)
+            try:
+                overrides = target_counter.build_overrides(html_text, page_map)
+            except ValueError as exc:
+                raise RenderError(f"target-counter: {exc}") from None
+            self._check_deadline(deadline)
+            self._ucm.remove_style_sheet(sheet)
+            sheet = self._user_sheet(overrides)
+            self._ucm.add_style_sheet(sheet)
             print_to_pdf(view, out, timeout=_remaining(deadline), **options)
         finally:
             if self._ucm is not None:
                 self._ucm.remove_style_sheet(sheet)
+
+    def _user_sheet(self, text):
+        WebKit = self._rt.WebKit
+        return WebKit.UserStyleSheet.new(text, WebKit.UserContentInjectedFrames.TOP_FRAME,
+                                         WebKit.UserStyleLevel.USER, None, None)
 
     # -- loading ---------------------------------------------------------
     def _load(self, view, start_load, deadline):
@@ -273,40 +289,41 @@ class Renderer:
         if status >= 400:
             self._job = None
             raise RenderError(f"HTTP {status} for {view.get_uri()}")
-        if not self._load_event_ran(view, deadline):
+        if not self._isolated_eval(view, "performance.timing.loadEventStart > 0", deadline,
+                                   "checking the document's load").to_boolean():
             # A navigation a script started while the document was parsed
             # stopped the parser; WebKit still reports it loaded, minus the rest.
             self._job = None
             raise RenderError(_NAVIGATED_AWAY)
 
-    def _load_event_ran(self, view, deadline):
+    def _isolated_eval(self, view, script, deadline, doing):
+        """The result (a JSC value) of ``script`` evaluated in the document."""
         rt = self._rt
         loop = rt.GLib.MainLoop()
         state = {"timed_out": False}
 
         def on_result(v, task):
             try:
-                state["ran"] = v.evaluate_javascript_finish(task).to_boolean()
+                state["value"] = v.evaluate_javascript_finish(task)
             except Exception as exc:  # noqa: BLE001 - GLib.Error
                 state["error"] = str(exc)    # not the exception: its traceback keeps frames alive
             loop.quit()
 
         # In a script world of its own: the document cannot reach it, and it
         # runs with the document's JavaScript off too.
-        view.evaluate_javascript("performance.timing.loadEventStart > 0", -1, "pyzwebkitgtk",
-                                 None, None, on_result)
+        view.evaluate_javascript(script, -1, "pyzwebkitgtk", None, None, on_result)
         timer = rt.GLib.timeout_add(max(1, int(_remaining(deadline) * 1000)),
                                     _timeout_quit, loop, state)
         loop.run()
         if state["timed_out"]:
             self._job = None
             self._discard_view()
-            raise RenderError(f"timeout after {self.policy.timeout}s checking the document's load")
+            raise RenderError(f"timeout after {self.policy.timeout}s {doing}")
         rt.GLib.source_remove(timer)
         if "error" in state:
             self._job = None
-            raise RenderError(f"cannot check the document's load: {state['error']}")
-        return state["ran"]
+            raise RenderError(f"{doing} failed: {state['error']}")
+        return state["value"]
 
     def _on_load_changed(self, view, event):
         job = self._job
