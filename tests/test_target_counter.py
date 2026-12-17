@@ -65,6 +65,55 @@ class TargetCounterTests(unittest.TestCase):
         self.assertEqual(source, T._TARGET.pattern)
         self.assertEqual(sorted(flags), ["g", "i"])
 
+    def test_issue9_unquoted_href_is_a_target(self):
+        self.assertEqual(T.href_targets('<a href=#s1>x</a><a href="#s2">y</a>'),
+                         [("#s1", "s1"), ("#s2", "s2")])
+
+    def test_issue9_quoted_mixed_case_and_newline_still_found(self):
+        self.assertEqual(T.href_targets('<A\nHREF="#a">x</A><a class=x href=\'#b\'>y</a>'),
+                         [("#a", "a"), ("#b", "b")])
+
+    def test_issue9_unquoted_non_fragment_href_is_not_a_target(self):
+        self.assertEqual(T.href_targets('<a href=http://x/#y>x</a><a href="#z">z</a>'),
+                         [("#z", "z")])
+
+    def test_issue9_unclosed_quoted_href_is_not_a_target(self):
+        self.assertEqual(T.href_targets('<a href="#s1>One</a>'), [])
+
+    def test_issue9_attribute_name_starting_with_equals_does_not_stop_the_scan(self):
+        self.assertEqual(T.href_targets("<a =x href=#s1>x</a>"), [("#s1", "s1")])
+
+    def test_issue9_href_after_a_lookalike_attribute_is_found(self):
+        for html_text in ('<a data-href="#x" href="#y">L</a>', '<a @href="#x" href="#y">L</a>'):
+            with self.subTest(html_text):
+                self.assertEqual(T.href_targets(html_text), [("#y", "y")])
+
+    def test_issue9_unquoted_text_in_another_value_does_not_override_a_quoted_href(self):
+        for html_text in ('<a title="use href=#x to jump" href="#y">L</a>',
+                          '<a data-next=/p?href=#x href="#y">L</a>', '<a @href=#x href="#y">L</a>'):
+            with self.subTest(html_text):
+                self.assertEqual(T.href_targets(html_text), [("#y", "y")])
+
+    def test_issue9_unquoted_value_ends_at_whitespace(self):
+        self.assertEqual(T.href_targets("<a href=#s1 class=c>x</a>"), [("#s1", "s1")])
+
+    def test_issue9_unquoted_uppercase_href_is_a_target(self):
+        self.assertEqual(T.href_targets("<A HREF=#s1>x</A>"), [("#s1", "s1")])
+
+    def test_issue9_html_whitespace_around_equals(self):
+        self.assertEqual(T.href_targets('<a href = #s1>x</a><a href\n=\n"#s2">y</a>'),
+                         [("#s1", "s1"), ("#s2", "s2")])
+
+    def test_issue9_quotes_in_comments_and_raw_text_do_not_hide_links(self):
+        for junk in ('<!-- <a href="#old> -->', '<textarea><a title="></textarea>',
+                     '<script>var s = \'<a title="\';</script>', '<style>/* <a x=" */</style>'):
+            with self.subTest(junk):
+                self.assertEqual(T.href_targets(junk + '<a href="#s1">One</a> <p class="c">'),
+                                 [("#s1", "s1")])
+
+    def test_issue9_only_html_whitespace_ends_an_unquoted_value(self):
+        self.assertEqual(T.href_targets("<a href=#s1\xa0x>One</a>"), [("#s1\xa0x", "s1\xa0x")])
+
     def test_css_string_escapes(self):
         self.assertEqual(T.css_string('a"b\\c\nd'), '"a\\"b\\\\c\\a d"')
 

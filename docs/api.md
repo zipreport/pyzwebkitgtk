@@ -181,7 +181,7 @@ custom pipeline (e.g. your own WebView with `print_to_pdf`) can reuse them.
 |---|---|
 | `uses_target_counter(text)` | whether `text` contains `target-counter(attr(href), page)` |
 | `find_rules(html)` | `(base_selector, pseudo, content)` for each `<style>` selector that uses it |
-| `href_targets(html)` | unique `(href, element_id)` pairs of `<a href="#...">` links |
+| `href_targets(html)` | unique `(href, element_id)` pairs of `<a href="#...">` links, quoted or not |
 | `read_page_map(path)` | `{element_id: page}` from the fork's dump; `{}` if missing |
 | `build_overrides(html, page_map)` | user style sheet text for the final print: `PLACEHOLDER_SHEET`, then `--zwebkit-tc` set to the page number on each element linking to a resolved id (one rule per link); `ValueError` past `MAX_OVERRIDE_BYTES` (4 MiB) |
 | `css_string(text)` | `text` quoted as a CSS string (control characters hex-escaped) |

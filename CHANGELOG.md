@@ -7,6 +7,10 @@
   documents whose rules are only in same-origin linked, `@import`ed or
   script-adopted style sheets (#10). It cannot be combined with
   `--no-target-counter`. `--t` no longer abbreviates `--timeout`; spell it out.
+- target-counter: links with an unquoted `href` (`<a href=#s1>`) now get their
+  page numbers, and an attribute whose name ends in `href` (`data-href`)
+  before the real `href` no longer hides it (#9). Both used to print without
+  numbers.
 - **Requires ZWebKitGTK 2.54.5-r4 or later** (was r3). Update the fork
   before this release: on r3 a document that has an `@page` rule with margin
   boxes next to a `target-counter` rule aborts the web process.

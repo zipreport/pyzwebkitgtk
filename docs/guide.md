@@ -195,8 +195,8 @@ script adopts), pass `True`. On the command line, `--target-counter` passes
 
 Supported: rules in the document's style sheets (`<style>` elements, linked
 same-origin sheets, `@import`, `@media`, `@supports` and `@layer` blocks, CSS
-nesting, adopted sheets and open shadow roots), on `<a>` links whose quoted
-`href="#id"` is in the document's HTML, through `::after` / `::before`.
+nesting, adopted sheets and open shadow roots), on `<a>` links whose
+`href="#id"` (quoted or not) is in the document's HTML, through `::after` / `::before`.
 Other text in the same `content` value is kept; a link whose target is not
 found keeps the document's own `content`, with a one-space placeholder where
 the number would be.
