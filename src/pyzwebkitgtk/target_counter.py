@@ -20,7 +20,13 @@ _PSEUDO = re.compile(r"(::?(?:after|before))\s*$", re.I)
 _A_OPEN = re.compile(r"<a\b", re.I)
 _STYLE_OPEN = re.compile(r"<style(?!\w)", re.I)
 _STYLE_CLOSE = re.compile(r"</style", re.I)
-_HREF_ATTR = re.compile(r"""\bhref\s*=\s*(["'])(#[^"']*)\1""", re.I)
+# An href attribute whose value is a fragment: quoted, or failing that unquoted
+# (ending at HTML whitespace, a quote or ">"), so "href=#x" written inside
+# another attribute's value never overrides a quoted href. The name must start
+# after whitespace, "/" or a closing quote: data-href or @href is another name.
+_HREF_NAME = r"""(?<=[\t\n\f\r /"'])href[\t\n\f\r ]*=[\t\n\f\r ]*"""
+_HREF_QUOTED = re.compile(_HREF_NAME + r"""(["'])(#[^"']*)\1""", re.I)
+_HREF_UNQUOTED = re.compile(_HREF_NAME + r"""(#[^\t\n\f\r "'>]*)""", re.I)
 # Upper bound for the override style sheet build_overrides() returns.
 MAX_OVERRIDE_BYTES = 4 * 1024 * 1024
 # The custom property the rewritten rules read the page number from.
@@ -189,10 +195,11 @@ def href_targets(html_text: str) -> list[tuple[str, str]]:
         end = html_text.find(">", tag.end())
         if end < 0:
             break
-        match = _HREF_ATTR.search(html_text, tag.end(), end)
+        match = (_HREF_QUOTED.search(html_text, tag.end(), end)
+                 or _HREF_UNQUOTED.search(html_text, tag.end(), end))
         pos = end + 1
         if match:
-            href = html.unescape(match.group(2))
+            href = html.unescape(match.groups()[-1])
             if href not in seen and len(href) > 1:
                 seen[href] = unquote(href[1:])
     return list(seen.items())

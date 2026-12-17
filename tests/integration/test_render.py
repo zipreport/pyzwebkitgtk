@@ -591,6 +591,13 @@ class RenderTests(unittest.TestCase):
                     self.fail(f"render failed: {exc}")
                 self.assertIn("Two p3", self.flat_text())
 
+    def test_issue9_unquoted_href_gets_its_page_number(self):
+        html = ('<style>a::after{content:" p" target-counter(attr(href), page)}'
+                'h1{break-before:page}</style><a href=#s1>One</a><h1 id=s1>S1</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        self.assertIn("One p2", self.flat_text())
+
     def test_issue2_cookies_do_not_survive_jobs(self):
         with Renderer() as r:
             r.render_url(f"{SERVER.origin}/linked.html?setcookie", self.out)
