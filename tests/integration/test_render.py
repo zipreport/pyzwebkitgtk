@@ -1078,6 +1078,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("One p2", self.text())
 
+    LINKED_ONLY = ('<link rel=stylesheet href="tc_linked.css"><div class=toc><a href="#s1">One</a> '
+                   '<a href="#s2">Two</a></div><h1 id=s1>S1</h1><h1 id=s2>S2</h1>').encode()
+
+    def test_issue10_cli_target_counter_resolves_a_linked_sheet(self):
+        res = self.run_cli("--target-counter", "--root", FIXTURES, "-", self.out,
+                           stdin=self.LINKED_ONLY)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("One p2 Two p3", " ".join(self.text().split()))
+
+    def test_issue10_cli_default_stays_auto(self):
+        res = self.run_cli("--root", FIXTURES, "-", self.out, stdin=self.LINKED_ONLY)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("One p Two p", " ".join(self.text().split()))
+
     def test_issue2_cli_stdin_honours_meta_charset(self):
         html = '<meta charset="iso-8859-1"><p>café crème</p>'.encode("latin-1")
         res = self.run_cli("-", self.out, stdin=html)

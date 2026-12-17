@@ -67,6 +67,22 @@ class CliParsingTests(unittest.TestCase):
                         if a.option_strings and not a.help]
         self.assertEqual(undocumented, [])
 
+    def test_issue10_target_counter_option_parses(self):
+        args = build_parser().parse_args(["in.html", "out.pdf", "--target-counter"])
+        self.assertTrue(args.target_counter)
+
+    def test_issue10_target_counter_option_is_in_help(self):
+        help_text = " ".join(build_parser().format_help().split())
+        self.assertIn("--target-counter resolve target-counter(attr(href), page) even when", help_text)
+
+    def test_issue10_target_counter_options_are_exclusive(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as cm:
+            build_parser().parse_args(["in.html", "out.pdf", "--target-counter",
+                                       "--no-target-counter"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("not allowed with argument", stderr.getvalue())
+
 
 class CliInputTests(unittest.TestCase):
     def test_issue2_dot_prefixed_input_is_a_usage_error(self):

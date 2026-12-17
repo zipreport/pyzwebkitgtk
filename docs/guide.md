@@ -190,8 +190,8 @@ passes when the document's HTML contains `target-counter(attr(href), page)`;
 `True` always looks for the rules in the style sheets, and runs the two
 passes when it finds one; `False` never does. `"auto"` reads only the HTML:
 when no rule is in the HTML itself (linked or `@import`ed sheets, sheets a
-script adopts), pass `True`. The CLI always uses `"auto"` (or `False` with
-`--no-target-counter`).
+script adopts), pass `True`. On the command line, `--target-counter` passes
+`True` and `--no-target-counter` passes `False`.
 
 Supported: rules in the document's style sheets (`<style>` elements, linked
 same-origin sheets, `@import`, `@media`, `@supports` and `@layer` blocks, CSS
@@ -377,6 +377,7 @@ OUTPUT is a PDF path or `-` for stdout.
 | `--allow-any` | no origin filter at all (needed for pages that pull assets from other hosts, unless each is listed with `--allow`) |
 | `--enable-javascript` | run page scripts |
 | `--ready-message NAME` | wait for `window.webkit.messageHandlers.NAME.postMessage()` (implies JavaScript) |
+| `--target-counter` | resolve `target-counter(attr(href), page)` even when the HTML does not mention it (rules only in same-origin linked, `@import`ed or script-adopted style sheets; cross-origin sheets are skipped) |
 | `--no-target-counter` | do not resolve `target-counter(attr(href), page)` |
 | `--timeout SECONDS` | load + print limit (default 60) |
 | `--max-pages N` | fail above N pages (needs `pypdf`) |
