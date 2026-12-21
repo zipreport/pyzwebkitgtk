@@ -4,9 +4,10 @@
 #
 #   ZWEBKITGTK_BUILD=../zwebkitgtk/zwebkitgtk/build scripts/test-container.sh [unittest args]
 #
-# IMAGE must provide PyGObject, GTK 4, xvfb-run, bubblewrap and pypdf (default:
-# the fork's runtime dependency image). BUILD_DIR is the build directory inside
-# the mount. WebKit's bubblewrap sandbox is on, which needs extra container
+# IMAGE must provide PyGObject, GTK 4, xvfb-run, bubblewrap, pypdf and WebKit's
+# helper processes (files, not links) in /usr/local/libexec/webkitgtk-6.0
+# (default: the fork's runtime dependency image). BUILD_DIR is the build directory
+# inside the mount. WebKit's bubblewrap sandbox is on, which needs extra container
 # privileges; WEBKIT_SANDBOX=0 runs without it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

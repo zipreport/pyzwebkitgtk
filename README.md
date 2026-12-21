@@ -105,14 +105,25 @@ your own views, the map file must be in a directory registered with
 - PyGObject with GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`).
 - A display (`xvfb-run -a` when headless).
 
-For an uninstalled build tree, point the runtime at it:
+For an uninstalled build tree, copy its helper processes to where WebKit looks
+for them and point the runtime at the rest:
 
 ```sh
+BUILD=/path/to/zwebkitgtk/build254
+sudo mkdir -p /usr/local/libexec/webkitgtk-6.0
+sudo cp --remove-destination "$BUILD"/bin/WebKit*Process /usr/local/libexec/webkitgtk-6.0/
 export GI_TYPELIB_PATH=$BUILD:/usr/lib/x86_64-linux-gnu/girepository-1.0
 export LD_LIBRARY_PATH=$BUILD/lib
-export WEBKIT_EXEC_PATH=$BUILD/bin
 export WEBKIT_INJECTED_BUNDLE_PATH=$BUILD/lib
 ```
+
+Copy the helpers, do not link them: WebKit's sandbox does not mount `$BUILD/bin`.
+Copy them again after a rebuild or when you switch build trees. The directory is
+the build's `LIBEXEC_INSTALL_DIR`; the one here is the default. When a helper is
+missing, the first load aborts the Python process with "Unable to spawn a new child
+process"; when it is a link, with "bwrap: execvp ... No such file or directory".
+`WEBKIT_EXEC_PATH` replaces the directory only in a build configured with
+`-DDEVELOPER_MODE=ON`.
 
 ## Install / test
 

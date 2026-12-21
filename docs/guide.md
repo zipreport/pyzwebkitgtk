@@ -51,17 +51,28 @@ You need:
   `Policy.max_pages`.
 
 An installed ZWebKitGTK is found like any typelib. For an uninstalled build
-tree, point GI, the loader and WebKit at it:
+tree, copy its helper processes to where WebKit looks for them and point GI, the
+loader and WebKit at the rest:
 
 ```sh
 BUILD=/path/to/zwebkitgtk/build254
+sudo mkdir -p /usr/local/libexec/webkitgtk-6.0
+sudo cp --remove-destination "$BUILD"/bin/WebKit*Process /usr/local/libexec/webkitgtk-6.0/
 export GI_TYPELIB_PATH=$BUILD:/usr/lib/x86_64-linux-gnu/girepository-1.0
 export LD_LIBRARY_PATH=$BUILD/lib
-export WEBKIT_EXEC_PATH=$BUILD/bin
 export WEBKIT_INJECTED_BUNDLE_PATH=$BUILD/lib
 ```
 
-Check the setup:
+Copy the helpers, do not link them: WebKit's sandbox does not mount `$BUILD/bin`.
+Copy them again after a rebuild or when you switch build trees. The directory is
+the build's `LIBEXEC_INSTALL_DIR`; the one here is the default. When a helper is
+missing, the first load aborts the Python process with "Unable to spawn a new child
+process"; when it is a link, with "bwrap: execvp ... No such file or directory".
+`WEBKIT_EXEC_PATH` replaces the directory only in a build configured with
+`-DDEVELOPER_MODE=ON`.
+
+Check that the library and typelib are found (this does not start the helper
+processes; a first render does):
 
 ```python
 import pyzwebkitgtk
