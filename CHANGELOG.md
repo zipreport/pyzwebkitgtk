@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docs: the setup for an uninstalled ZWebKitGTK build tree now copies the helper
+  processes into `/usr/local/libexec/webkitgtk-6.0/` (#13). With only the
+  environment variables the first load aborted the Python process, because
+  `WEBKIT_EXEC_PATH` is read only by a `-DDEVELOPER_MODE=ON` build.
 - CLI: new `--target-counter` option resolves `target-counter(attr(href), page)`
   even when the HTML does not mention it (`target_counter=True`), for
   documents whose rules are only in same-origin linked, `@import`ed or
