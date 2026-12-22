@@ -8,7 +8,7 @@ downloads, and an optional origin allow-list (`Policy.allowed_origins`). See
 
 ## Supported versions
 
-The current release (0.3.x) with ZWebKitGTK `2.54.5-r3` or later on that line.
+The current release (0.4.x) with ZWebKitGTK `2.54.5-r4` or later on that line.
 Older binding/library versions are unsupported.
 
 ## Reporting a vulnerability

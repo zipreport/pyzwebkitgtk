@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-22
+
+Requires ZWebKitGTK 2.54.5-r4 or later; tested with 2.54.5-r5. Breaking for
+custom target-counter pipelines and for scripts that shorten `--timeout` to `--t`.
 
 - Docs: the setup for an uninstalled ZWebKitGTK build tree now copies the helper
   processes into `/usr/local/libexec/webkitgtk-6.0/` (#13). With only the
