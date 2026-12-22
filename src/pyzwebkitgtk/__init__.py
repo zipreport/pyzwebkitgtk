@@ -12,7 +12,7 @@ Two layers:
 GI is only imported on first use, so pure helpers work without a runtime.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .page import PageSetup
 from .printing import PrintError, PrintTimeout, print_to_pdf
