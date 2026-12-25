@@ -234,12 +234,18 @@ class Renderer:
             self._check_deadline(deadline)
             try:
                 overrides = target_counter.build_overrides(html_text, page_map)
+                many = overrides.count("\n") > target_counter.MAX_FAST_RULES
+                if many:
+                    script = target_counter.build_number_script(html_text, page_map)
             except ValueError as exc:
                 raise RenderError(f"target-counter: {exc}") from None
             self._check_deadline(deadline)
-            self._ucm.remove_style_sheet(sheet)
-            sheet = self._user_sheet(overrides)
-            self._ucm.add_style_sheet(sheet)
+            if many:
+                self._isolated_eval(view, script, deadline, "numbering target-counter links")
+            else:
+                self._ucm.remove_style_sheet(sheet)
+                sheet = self._user_sheet(overrides)
+                self._ucm.add_style_sheet(sheet)
             print_to_pdf(view, out, timeout=_remaining(deadline), **options)
         finally:
             if self._ucm is not None:

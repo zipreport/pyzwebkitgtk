@@ -178,13 +178,17 @@ renderer resolves the common table-of-contents pattern in two prints:
 The document's own rules carry the numbers, so its cascade applies as written:
 a more specific rule, or an `!important` one, that sets other `content` on the
 same link keeps it, and `@media` conditions and CSS nesting around the rule
-apply. Changes a page script made to the style sheets are kept, and text
-inside a CSS string stays as written. With JavaScript on, a script that
-re-parses or replaces a style sheet once the page has loaded (on
-`beforeprint` or `afterprint`, for example) drops the rewritten rules, and the
-links it styles print without numbers. The property name `--zwebkit-tc` is
-reserved for this. On ZWebKitGTK before 2.54.5-r4, editing a style sheet that
-holds an `@page` rule with margin boxes aborts the web process.
+apply. Changes a page script made to the style sheets are kept, and text inside
+a CSS string stays as written. With JavaScript on, a script that re-parses or
+replaces a style sheet once the page has loaded (on `beforeprint` or
+`afterprint`, for example) drops the rewritten rules, and the links it styles
+print without numbers. With more than 2,000 numbered links the numbers are set
+on the link elements themselves, for speed: links that a script creates while
+printing and links in closed shadow roots then get no number, and CSS that
+depends on a link's `style` attribute can make page numbers wrong. The property
+name `--zwebkit-tc` is reserved for this. On ZWebKitGTK before 2.54.5-r4,
+editing a style sheet that holds an `@page` rule with margin boxes aborts the
+web process.
 
 ```css
 .toc a::after { content: " p. " target-counter(attr(href), page); }
@@ -283,7 +287,7 @@ for the rendering side.
 
 Everything that goes wrong with a document raises `RenderError`: load
 failures, HTTP errors, timeouts, web process crashes, page limit, missing
-page map, a target-counter override sheet over 4 MiB, a document that navigates
+page map, target-counter page numbers over 4 MiB, a document that navigates
 away or has its loads cancelled before it finished loading. The message says
 which. No partial PDF is left behind.
 

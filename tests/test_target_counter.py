@@ -57,6 +57,31 @@ class TargetCounterTests(unittest.TestCase):
         self.assertEqual(len(css.splitlines()), n + 1)
         self.assertLess(len(css), 40 * n)
 
+    def pages_in(self, script):
+        args = script[script.index("JSON.parse(") + len("JSON.parse("):]
+        return json.loads(json.JSONDecoder().raw_decode(args)[0])
+
+    def test_issue16_number_script_holds_the_page_per_resolved_link(self):
+        script = T.build_number_script(TOC, {"one": 4, "a b": 7})
+        self.assertEqual(self.pages_in(script), {"#one": 4, "#a%20b": 7})
+        self.assertEqual(self.pages_in(T.build_number_script(TOC, {})), {})
+
+    def test_issue16_number_script_quotes_hostile_links(self):
+        href = '#`${x}\u2028\\'
+        script = T.build_number_script(f"<a href='{href}'>x</a>", {href[1:]: 3})
+        self.assertEqual(self.pages_in(script), {href: 3})
+        self.assertTrue(script.isascii())
+
+    def test_issue16_number_script_size_is_bounded(self):
+        k, long = 1000, "y" * 5000
+        html = "".join(f'<a href="#s{i}{long}">x</a>' for i in range(k))
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            T.build_number_script(html, {f"s{i}{long}": i for i in range(k)})
+        wide = "".join(f'<a href="#{"漢" * 25}{i}">x</a>' for i in range(30_000))
+        T.build_number_script(wide, {f"{'漢' * 25}{i}": i for i in range(30_000)})   # 1 per character
+        self.assertEqual(self.pages_in(T.build_number_script(html, {f"s0{long}": 1})),
+                         {f"#s0{long}": 1})
+
     def test_issue4_rewrite_script_uses_the_target_pattern(self):
         script = T.REWRITE_SCRIPT
         args = script[script.index("new RegExp(") + len("new RegExp("):]

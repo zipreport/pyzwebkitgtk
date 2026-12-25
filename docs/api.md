@@ -169,7 +169,7 @@ Dataclass returned by the render methods.
 
 `RuntimeError` subclass raised by `Renderer` for load failures, HTTP statuses
 >= 400, timeouts, web process crashes, the page limit, target-counter
-failures (including an override sheet over 4 MiB), and a document that
+failures (including target-counter page numbers over 4 MiB), and a document that
 navigates away or has its loads cancelled before it finished loading.
 
 ## `pyzwebkitgtk.target_counter`
@@ -183,11 +183,13 @@ custom pipeline (e.g. your own WebView with `print_to_pdf`) can reuse them.
 | `find_rules(html)` | `(base_selector, pseudo, content)` for each `<style>` selector that uses it |
 | `href_targets(html)` | unique `(href, element_id)` pairs of `<a href="#...">` links, quoted or not |
 | `read_page_map(path)` | `{element_id: page}` from the fork's dump; `{}` if missing |
-| `build_overrides(html, page_map)` | user style sheet text for the final print: `PLACEHOLDER_SHEET`, then `--zwebkit-tc` set to the page number on each element linking to a resolved id (one rule per link); `ValueError` past `MAX_OVERRIDE_BYTES` (4 MiB) |
+| `build_overrides(html, page_map)` | user style sheet text for the final print: `PLACEHOLDER_SHEET`, then `--zwebkit-tc` set to the page number on each element linking to a resolved id (one rule per link, slow past `MAX_FAST_RULES` links); `ValueError` past `MAX_OVERRIDE_BYTES` (4 MiB) |
+| `build_number_script(html, page_map)` | for documents with more than `MAX_FAST_RULES` links: JavaScript that sets `--zwebkit-tc` inline on each element linking to a resolved id, and returns how many it set. Instead of adding the `build_overrides` sheet, evaluate it in a script world of your own before the final print, with `PLACEHOLDER_SHEET` still added. It misses links created later and links in closed shadow roots, and gives the links a `style` attribute; `ValueError` past `MAX_OVERRIDE_BYTES` |
 | `css_string(text)` | `text` quoted as a CSS string (control characters hex-escaped) |
 
 | Constant | Value |
 |---|---|
+| `MAX_FAST_RULES` | 2000: past this many numbered links `Renderer` uses `build_number_script` instead of `build_overrides` |
 | `PAGE_PROPERTY` | `"--zwebkit-tc"`, the custom property the rewritten rules read the page number from |
 | `REWRITE_SCRIPT` | JavaScript that rewrites each `target-counter(attr(href), page)` in the document's parsed style rules (same-origin sheets, `@import`, grouping and nested rules, adopted sheets, open shadow roots) to `var(--zwebkit-tc)` through the CSSOM, and returns how many declarations it changed; evaluate it in a script world of your own before the measure pass (needs ZWebKitGTK 2.54.5-r4 or later) |
 | `PLACEHOLDER_SHEET` | user style sheet text giving every element the one-space placeholder the fork draws for an unresolved `target-counter`; add it for the measure pass |
