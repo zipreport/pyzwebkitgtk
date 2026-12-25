@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-25
+
+Requires ZWebKitGTK 2.54.5-r4 or later; tested with 2.54.5-r6, which also fixes
+multi-column text that was cut in half at page breaks or missing from the PDF.
 
 - target-counter: documents with more than 2,000 numbered links print much
   faster (#16). 15,000 links took about 57 s and now take about 6 s. In such a
