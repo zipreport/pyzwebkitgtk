@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- target-counter: documents with more than 2,000 numbered links print much
+  faster (#16). 15,000 links took about 57 s and now take about 6 s. In such a
+  document `Renderer` sets each page number on its link, as an inline
+  `--zwebkit-tc`, instead of adding one user style rule per link. There, and
+  only there:
+  - a link that a page script creates or replaces while printing gets no number,
+    and neither does a link in a closed shadow root;
+  - author CSS that depends on a link's `style` attribute can apply differently
+    in the final print and make page numbers wrong.
+  Smaller documents print as before.
+- New `target_counter.build_number_script` and `MAX_FAST_RULES` for custom
+  pipelines; `build_overrides` is unchanged.
+
 ## 0.4.0 — 2026-12-22
 
 Requires ZWebKitGTK 2.54.5-r4 or later; tested with 2.54.5-r5. Breaking for

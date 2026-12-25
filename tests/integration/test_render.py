@@ -375,19 +375,61 @@ class RenderTests(unittest.TestCase):
         self.render("tc_specific.html")
         self.assertIn("One (ext) Two p3", self.flat_text())
 
-    def test_issue4_override_does_not_grow_with_links_times_selectors(self):
+    def test_issue16_many_links_print_well_within_the_limit(self):
+        # One [href=...] rule per link took 45 s or more here.
         n = 15_000
         html = ("<style>" + ",".join(f".table-of-contents-{j} a::after" for j in range(4))
                 + '{content:" p" target-counter(attr(href), page)}#end{break-before:page}</style>'
                 + "<div class='" + " ".join(f"table-of-contents-{j}" for j in range(4)) + "'>" + "".join(f'<a href="#s{i}">x</a> ' for i in range(n))
                 + "</div><div id=end>" + "".join(f"<span id=s{i}>.</span>" for i in range(n))
                 + "</div>")
-        with Renderer(Policy(timeout=60)) as r:
+        with Renderer(Policy(timeout=30)) as r:
             try:
                 r.render_html(html, self.out)
             except RenderError as exc:
                 self.fail(f"render failed: {exc}")
         self.assertRegex(" ".join(self.texts()[0].split()), r"x p([2-9]|\d\d+)")   # targets follow a break
+
+    def test_issue16_links_of_every_kind_get_their_numbers(self):
+        html = ('<style>a::after,form::after,mi::after{content:" p" target-counter(attr(href), page)}'
+                'h1{break-before:page}</style>'
+                '<p><a href="#t" style="color:#123;letter-spacing:0">Styled</a></p>'
+                '<form href="#t"><input name=style type=hidden>'
+                '<input name=getAttribute type=hidden>Form</form>'
+                '<p><a href="#nowhere">Broken</a></p>'
+                '<svg xmlns="http://www.w3.org/2000/svg" width=9 height=9><a href="#t"/></svg>'
+                '<math><mi href="#t">m</mi></math><h1 id=t>TARGET</h1>')
+        for limit in (target_counter.MAX_FAST_RULES, 0):      # by rules, by script
+            with self.subTest(limit=limit), \
+                    mock.patch.object(target_counter, "MAX_FAST_RULES", limit), \
+                    mock.patch.object(target_counter, "build_number_script",
+                                      wraps=target_counter.build_number_script) as script:
+                with Renderer() as r:
+                    r.render_html(html, self.out)
+                self.assertEqual(script.called, limit == 0)
+                text = " ".join(self.texts()[0].split())
+                for link in ("Styled", "Form", "m"):
+                    self.assertRegex(text, rf"\b{link} p ?2")
+                self.assertNotRegex(text, r"Broken p ?\d")
+
+    def test_issue16_links_a_script_builds_while_printing_get_their_numbers(self):
+        html = ('<style>a::after{content:" p" target-counter(attr(href), page)}'
+                'h1{break-before:page}</style><nav id=n></nav><script>'
+                "addEventListener('beforeprint',()=>{document.getElementById('n').innerHTML="
+                "'<p><a href=\"#t\">L</a></p>'})</script><h1 id=t>TARGET</h1>")
+        with Renderer(Policy(javascript=True)) as r:
+            r.render_html(html, self.out)
+        self.assertRegex(" ".join(self.texts()[0].split()), r"L p ?2")
+
+    def test_issue16_style_dependent_css_keeps_the_numbers_right(self):
+        html = ('<style>a::after{content:" p" target-counter(attr(href), page)}'
+                'a:not([style]){display:block;height:3000px}h1{break-before:page}</style>'
+                '<p><a href="#t">L</a></p><h1 id=t>TARGET</h1>')
+        with Renderer() as r:
+            r.render_html(html, self.out)
+        texts = self.texts()
+        page = next(i for i, t in enumerate(texts, 1) if "TARGET" in t)
+        self.assertRegex(" ".join(texts[0].split()), rf"L p ?{page}\b")
 
     def test_issue4_descendant_without_href_gets_no_page_number(self):
         html = self.PROBE.replace(".toc a::after", ".toc a::after,.toc a span::after").replace(
